@@ -249,7 +249,7 @@ impl eframe::App for MyApp {
         ui.vertical(|ui| {
             match self.image.as_ref() {
                 Some(texture) => {
-                    let size = texture.size_vec2();
+                    let size = texture.resolution_vec2();
                     ui.add(egui::Image::new(texture).fit_to_exact_size(size * 3.0));
                     if let Some(detections) = self.ocr_result.as_ref() {
                         ui.label(format!("{:#?}", detections));
