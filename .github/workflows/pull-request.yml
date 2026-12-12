@@ -4,6 +4,8 @@ on:
   pull_request:
 env:
   CARGO_TERM_COLOR: always
+  # Run JavaScript actions (checkout, rust-cache) on Node 24 instead of the deprecated Node 20.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
   check:
     name: Clippy
