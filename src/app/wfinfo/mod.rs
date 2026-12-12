@@ -1,11 +1,35 @@
 use std::error::Error;
-use std::{sync::mpsc, thread};
+use std::{
+    sync::mpsc,
+    thread::{self, sleep},
+    time::Duration,
+};
 
 mod detection;
 mod triggers;
 
 use detection::run_detection;
-use triggers::{hotkey_watcher, log_watcher};
+use triggers::{CaptureTrigger, RewardScreenState, hotkey_watcher, log_watcher};
+
+/// Extra captures when an automatic capture finds no rewards while the screen is still open.
+const MAX_RETRIES: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_millis(1000);
+
+/// Whether to capture again after a capture that found `rewards_found` rewards.
+///
+/// Only automatic captures are retried, only while the reward screen is still open, and at most
+/// [`MAX_RETRIES`] times. Manual captures run exactly once.
+fn should_retry(
+    trigger: CaptureTrigger,
+    rewards_found: bool,
+    screen_open: bool,
+    retries_done: u32,
+) -> bool {
+    trigger == CaptureTrigger::Automatic
+        && !rewards_found
+        && screen_open
+        && retries_done < MAX_RETRIES
+}
 
 use crate::{
     capture::{
@@ -120,12 +144,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let (reward_sender, reward_receiver) =
         mpsc::channel::<(Vec<Reward>, crate::theme::Theme, Vec<String>)>();
     let detection_state = DetectionState::new();
+    let screen_state = RewardScreenState::default();
 
     if let Some(log_path) = &config.game_log_file_path {
         log_watcher(
             log_path.clone(),
             event_sender.clone(),
             config.capture_delay_ms,
+            screen_state.clone(),
         );
     } else {
         warn!("No game log file path specified, automatic detection disabled");
@@ -153,42 +179,64 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let config_thread = config_clone.clone();
 
             thread::spawn(move || {
-                while let Ok(()) = event_receiver.recv() {
-                    info!("Capturing");
+                while let Ok(trigger) = event_receiver.recv() {
                     detection_state_thread.set_running(true);
                     ctx.request_repaint();
 
-                    let current_title = window_title_thread.get();
-                    let image = match capture_image(
-                        &config_thread.capture_mode,
-                        &current_title,
-                        &window_capture_thread,
-                    ) {
-                        Ok(image) => image,
-                        Err(err) => {
-                            error!("{err}");
-                            detection_state_thread.set_running(false);
-                            ctx.request_repaint();
+                    let mut retries_done = 0;
+                    loop {
+                        info!("Capturing");
+                        let current_title = window_title_thread.get();
+                        let image = match capture_image(
+                            &config_thread.capture_mode,
+                            &current_title,
+                            &window_capture_thread,
+                        ) {
+                            Ok(image) => image,
+                            Err(err) => {
+                                // Not finding the window will not fix itself within a retry.
+                                error!("{err}");
+                                break;
+                            }
+                        };
+
+                        let result = run_detection(image.clone(), &db_thread);
+                        let rewards_found =
+                            matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
+                        if should_retry(
+                            trigger,
+                            rewards_found,
+                            screen_state.is_open(),
+                            retries_done,
+                        ) {
+                            retries_done += 1;
+                            info!(
+                                "No rewards found, retrying in {} ms ({retries_done}/{MAX_RETRIES})",
+                                RETRY_DELAY.as_millis()
+                            );
+                            sleep(RETRY_DELAY);
                             continue;
                         }
-                    };
 
-                    match run_detection(image.clone(), &db_thread) {
-                        Ok((rewards, theme, raw_text)) => {
-                            if config_thread.save_screenshots
-                                && let Err(e) = save_screenshot_and_label(&image, &theme, &raw_text)
-                            {
-                                error!("Failed to save screenshot: {}", e);
+                        match result {
+                            Ok((rewards, theme, raw_text)) => {
+                                if config_thread.save_screenshots
+                                    && let Err(e) =
+                                        save_screenshot_and_label(&image, &theme, &raw_text)
+                                {
+                                    error!("Failed to save screenshot: {}", e);
+                                }
+                                if let Err(e) = reward_sender.send((rewards, theme, raw_text)) {
+                                    error!("Failed to send rewards to UI: {}", e);
+                                }
                             }
-                            if let Err(e) = reward_sender.send((rewards, theme, raw_text)) {
-                                error!("Failed to send rewards to UI: {}", e);
+                            Err(e) => {
+                                error!("Error during detection: {}", e);
                             }
-                            ctx.request_repaint();
                         }
-                        Err(e) => {
-                            error!("Error during detection: {}", e);
-                        }
+                        break;
                     }
+
                     detection_state_thread.set_running(false);
                     ctx.request_repaint();
                 }
@@ -208,6 +256,39 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Clean up OCR resources
     shutdown_ocr();
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn retries_automatic_capture_without_rewards_while_screen_is_open() {
+        assert!(should_retry(CaptureTrigger::Automatic, false, true, 0));
+        assert!(should_retry(
+            CaptureTrigger::Automatic,
+            false,
+            true,
+            MAX_RETRIES - 1
+        ));
+    }
+
+    #[test]
+    fn does_not_retry_otherwise() {
+        // Rewards were found.
+        assert!(!should_retry(CaptureTrigger::Automatic, true, true, 0));
+        // The screen closed.
+        assert!(!should_retry(CaptureTrigger::Automatic, false, false, 0));
+        // Out of retries.
+        assert!(!should_retry(
+            CaptureTrigger::Automatic,
+            false,
+            true,
+            MAX_RETRIES
+        ));
+        // Manual captures run once.
+        assert!(!should_retry(CaptureTrigger::Manual, false, true, 0));
+    }
 }
 
 #[cfg(test)]
