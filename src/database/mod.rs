@@ -31,12 +31,12 @@ mod test {
 
     #[test]
     pub fn can_load_database() {
-        Database::load_from_file(None, None).expect("Failed to load database");
+        Database::load_test_data().expect("Failed to load database");
     }
 
     #[test]
     pub fn can_find_items() {
-        let db = Database::load_from_file(None, None).expect("Failed to load database");
+        let db = Database::load_test_data().expect("Failed to load database");
 
         let item = db
             .find_item("TitaniaPrimeBlueprint", Some(0))
@@ -51,7 +51,7 @@ mod test {
 
     #[test]
     pub fn can_find_fuzzy_items() {
-        let db = Database::load_from_file(None, None).expect("Failed to load database");
+        let db = Database::load_test_data().expect("Failed to load database");
 
         let item = db
             .find_item("Akstlett Prlme Recver", None)
@@ -71,7 +71,7 @@ mod test {
 
     #[test]
     fn validate_shared_relic_values() {
-        let database = Database::load_from_file(None, None).expect("Failed to load database");
+        let database = Database::load_test_data().expect("Failed to load database");
 
         for (name, relic) in database.relics.lith.iter() {
             println!("{} {:#?}", name, relic);

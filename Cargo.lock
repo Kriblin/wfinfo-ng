@@ -6099,7 +6099,6 @@ dependencies = [
  "image",
  "indexmap",
  "kreuzberg-tesseract",
- "lazy_static",
  "levenshtein",
  "log",
  "notify",

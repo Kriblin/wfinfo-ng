@@ -14,7 +14,7 @@ use crate::{
     },
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
-    ocr::{OCR, normalize_string, reward_image_to_reward_names},
+    ocr::{init_ocr, normalize_string, reward_image_to_reward_names, shutdown_ocr},
     ui::{
         main_window::MainApp,
         overlay::Reward,
@@ -37,11 +37,7 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
     }
 
     // Clean up OCR resources
-    if let Ok(mut guard) = OCR.lock()
-        && let Some(ocr) = guard.take()
-    {
-        drop(ocr);
-    }
+    shutdown_ocr();
     Ok(())
 }
 
@@ -112,10 +108,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     info!("Ensuring database files are available");
     let (prices_path, items_path) = ensure_database_files(&config)?;
 
-    let db = Database::load_from_file(Some(prices_path.as_path()), Some(items_path.as_path()))
-        .map_err(Box::<dyn Error>::from)?;
+    let db = Database::load_from_file(&prices_path, &items_path).map_err(Box::<dyn Error>::from)?;
 
     info!("Loaded database");
+
+    if let Err(err) = init_ocr() {
+        error!("{err}. Reward detection will not work until this is fixed.");
+    }
 
     let (event_sender, event_receiver) = mpsc::channel();
     let (reward_sender, reward_receiver) =
@@ -207,11 +206,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     .map_err(|e| Box::new(e) as Box<dyn Error>)?;
 
     // Clean up OCR resources
-    if let Ok(mut guard) = OCR.lock()
-        && let Some(ocr) = guard.take()
-    {
-        drop(ocr);
-    }
+    shutdown_ocr();
     Ok(())
 }
 
@@ -257,7 +252,7 @@ mod test {
         let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
         println!("{:#?}", text);
 
-        let db = Database::load_from_file(None, None)?;
+        let db = Database::load_test_data()?;
         let items: Vec<_> = text.iter().map(|s| db.find_item(s, None)).collect();
         println!("{:#?}", items);
 
@@ -296,7 +291,7 @@ mod test {
             let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
             println!("{:#?}", text);
 
-            let db = Database::load_from_file(None, None)?;
+            let db = Database::load_test_data()?;
             let items: Vec<Option<&Item>> = text.iter().map(|s| db.find_item(s, None)).collect();
             println!("{:#?}", items);
             println!("{}", filename);
@@ -367,7 +362,7 @@ mod test {
                     let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
                     println!("{:#?}", text);
 
-                    let db = match Database::load_from_file(None, None) {
+                    let db = match Database::load_test_data() {
                         Ok(db) => db,
                         Err(e) => {
                             println!("Error loading database for image {}: {}", filename, e);

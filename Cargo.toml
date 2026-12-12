@@ -40,7 +40,6 @@ eframe = "0.38.0"
 global-hotkey = "0.11.0"
 image = "0.25.10"
 indexmap = { version = "2.15.0", features = ["serde"] }
-lazy_static = "1.5.1"
 levenshtein = "1.0.5"
 notify = "9.0"
 ordered-float = { version = "5.5", features = ["serde"] }
