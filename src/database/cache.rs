@@ -348,7 +348,7 @@ fn default_database_dir() -> Result<PathBuf> {
         .map(|path| path.join("wfinfo-ng"))
 }
 
-fn temp_file_path(destination: &Path) -> PathBuf {
+pub(crate) fn temp_file_path(destination: &Path) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())

@@ -16,6 +16,7 @@ provides=("$_pkgname=$pkgver")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')
 source=("$_pkgname-$pkgver-x86_64-linux.tar.gz::https://gitlab.com/api/v4/projects/kriblin-tools%2Fwfinfo-ng/packages/generic/$_pkgname/$pkgver/$_pkgname-$pkgver-x86_64-linux.tar.gz")
+# Placeholder: packaging/aur/update.sh fills in pkgver and the real checksums (updpkgsums) on release.
 sha256sums=('SKIP')
 
 package() {

@@ -34,6 +34,10 @@ pub struct Config {
     /// Hotkey for manual detection
     pub hotkey: String,
 
+    /// Hotkey for Snap-it (values of the prime parts on the inventory screen)
+    #[serde(default = "default_snapit_hotkey")]
+    pub snapit_hotkey: String,
+
     /// Delay in milliseconds after detection before capturing the screen
     pub capture_delay_ms: u64,
 
@@ -42,6 +46,10 @@ pub struct Config {
 
     /// Path to the filtered_items.json file
     pub items_file_path: Option<PathBuf>,
+
+    /// Path to the inventory.json file (owned prime parts and mastered sets)
+    #[serde(default)]
+    pub inventory_file_path: Option<PathBuf>,
 
     /// Log level (error, warn, info, debug, trace, off)
     pub log_level: String,
@@ -57,6 +65,10 @@ pub struct Config {
     pub capture_mode: CaptureMode,
 }
 
+fn default_snapit_hotkey() -> String {
+    "shift+F12".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         let default_log_path = dirs::home_dir()
@@ -68,9 +80,11 @@ impl Default for Config {
             game_log_file_path: default_log_path,
             window_name: "Warframe".to_string(),
             hotkey: "F12".to_string(),
+            snapit_hotkey: default_snapit_hotkey(),
             capture_delay_ms: 1500,
             prices_file_path: None,
             items_file_path: None,
+            inventory_file_path: None,
             log_level: "info".to_string(),
             log_timestamps: false,
             save_screenshots: false,
@@ -158,6 +172,10 @@ impl Config {
             self.hotkey = hotkey.clone();
         }
 
+        if let Some(ref hotkey) = args.snapit_hotkey {
+            self.snapit_hotkey = hotkey.clone();
+        }
+
         if let Some(delay) = args.capture_delay_ms {
             self.capture_delay_ms = delay;
         }
@@ -177,6 +195,19 @@ impl Config {
         if let Err(err) = global_hotkey::hotkey::HotKey::from_str(&self.hotkey) {
             return Err(anyhow::anyhow!("Invalid hotkey '{}': {}", self.hotkey, err));
         }
+        if let Err(err) = global_hotkey::hotkey::HotKey::from_str(&self.snapit_hotkey) {
+            return Err(anyhow::anyhow!(
+                "Invalid Snap-it hotkey '{}': {}",
+                self.snapit_hotkey,
+                err
+            ));
+        }
+        if self.hotkey.eq_ignore_ascii_case(&self.snapit_hotkey) {
+            return Err(anyhow::anyhow!(
+                "The detection and Snap-it hotkeys must differ (both are '{}')",
+                self.hotkey
+            ));
+        }
 
         // Validate log level
         match self.log_level.as_str() {
@@ -192,5 +223,54 @@ impl Config {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn without_log_file() -> Config {
+        Config {
+            game_log_file_path: None,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn default_hotkeys_are_valid() {
+        let config = without_log_file();
+        assert_eq!(config.snapit_hotkey, "shift+F12");
+        config.validate().expect("default config should be valid");
+    }
+
+    #[test]
+    fn hotkeys_must_differ() {
+        let config = Config {
+            snapit_hotkey: "f12".to_string(),
+            ..without_log_file()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn invalid_snapit_hotkey_is_rejected() {
+        let config = Config {
+            snapit_hotkey: "shift+NoSuchKey".to_string(),
+            ..without_log_file()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn old_config_without_snapit_hotkey_loads() {
+        let mut old = toml::to_string(&without_log_file()).unwrap();
+        old = old
+            .lines()
+            .filter(|line| !line.starts_with("snapit_hotkey"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: Config = toml::from_str(&old).expect("old config should load");
+        assert_eq!(config.snapit_hotkey, "shift+F12");
     }
 }

@@ -26,7 +26,8 @@ for pkg in "${pkgs[@]}"; do
   cp "${here}/${pkg}/PKGBUILD" "${dir}/PKGBUILD"
   (
     cd "$dir"
-    sed -i -e "s/^pkgver=.*/pkgver=${version}/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+    sed -i -e "s/^pkgver=.*/pkgver=${version}/" -e "s/^pkgrel=.*/pkgrel=1/" \
+      -e "/^# Placeholder: packaging\/aur\/update.sh /d" PKGBUILD
     updpkgsums
     makepkg --printsrcinfo > .SRCINFO
     rm -f ./*.tar.gz

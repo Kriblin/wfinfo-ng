@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::{
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread::{self, sleep},
     time::Duration,
 };
@@ -33,16 +33,19 @@ fn should_retry(
 
 use crate::{
     capture::{
-        labels::save_screenshot_and_label,
-        source::{capture_image, find_window_by_title},
+        labels::{save_screenshot_and_label, save_snapit_screenshot},
+        source::{capture_image, capture_image_with_origin, find_window_by_title},
     },
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
+    inventory::{Inventory, inventory_path},
     ocr::{init_ocr, normalize_string, reward_image_to_reward_names, shutdown_ocr},
+    snapit::snap,
     ui::{
         main_window::MainApp,
         overlay::Reward,
-        state::{DetectionState, WindowCaptureState, WindowTitleState},
+        snapit::SnapCapture,
+        state::{DetectionState, InventoryState, WindowCaptureState, WindowTitleState},
     },
 };
 use clap::Parser;
@@ -94,7 +97,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let env = Env::default()
         .filter_or("WFINFO_LOG", &config.log_level)
         .write_style_or("WFINFO_STYLE", "always");
-    let mut builder = Builder::from_env(env);
+    let mut builder = Builder::new();
+    // libwayshot-xcap (Wayland capture in xcap) logs "Ignoring a wl_output with version < 4" as
+    // an error for every Wayland global that is not an output, on every capture. It is noise,
+    // so the module is off unless WFINFO_LOG names it (e.g. `WFINFO_LOG=info,libwayshot_xcap=debug`).
+    // The environment is parsed after this, so its directives win.
+    builder.filter_module("libwayshot_xcap", log::LevelFilter::Off);
+    builder.parse_env(env);
 
     if config.log_timestamps {
         builder.format_timestamp_secs();
@@ -132,9 +141,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     info!("Ensuring database files are available");
     let (prices_path, items_path) = ensure_database_files(&config)?;
 
-    let db = Database::load_from_file(&prices_path, &items_path).map_err(Box::<dyn Error>::from)?;
+    let db = Arc::new(
+        Database::load_from_file(&prices_path, &items_path).map_err(Box::<dyn Error>::from)?,
+    );
 
     info!("Loaded database");
+
+    let inventory = load_inventory(&config);
 
     if let Err(err) = init_ocr() {
         error!("{err}. Reward detection will not work until this is fixed.");
@@ -157,11 +170,34 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         warn!("No game log file path specified, automatic detection disabled");
     }
 
-    hotkey_watcher(config.hotkey.parse()?, event_sender);
+    hotkey_watcher(
+        vec![
+            (config.hotkey.parse()?, CaptureTrigger::Manual),
+            (config.snapit_hotkey.parse()?, CaptureTrigger::SnapIt),
+        ],
+        event_sender,
+    );
+    let (snapit_sender, snapit_receiver) = mpsc::channel::<SnapCapture>();
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
-    let options = eframe::NativeOptions::default();
+    let use_x11 = prefer_x11_backend(
+        std::env::var_os("DISPLAY").is_some(),
+        std::env::var("WFINFO_BACKEND").ok().as_deref(),
+    );
+    info!("UI backend: {}", if use_x11 { "X11" } else { "default" });
+    let options = eframe::NativeOptions {
+        // Overlays are transparent. egui-wgpu only gives a window a surface with alpha when the
+        // root window is transparent; the main window paints its own background.
+        viewport: eframe::egui::ViewportBuilder::default().with_transparent(true),
+        event_loop_builder: use_x11.then(|| -> eframe::EventLoopBuilderHook {
+            Box::new(|builder| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                builder.with_x11();
+            })
+        }),
+        ..Default::default()
+    };
     let detection_state_ui = detection_state.clone();
     let window_title_ui = window_title_state.clone();
     let window_capture_ui = window_capture_state.clone();
@@ -182,6 +218,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 while let Ok(trigger) = event_receiver.recv() {
                     detection_state_thread.set_running(true);
                     ctx.request_repaint();
+
+                    if trigger == CaptureTrigger::SnapIt {
+                        run_snapit(
+                            &config_thread,
+                            &window_title_thread.get(),
+                            &window_capture_thread,
+                            &db_thread,
+                            &snapit_sender,
+                        );
+                        detection_state_thread.set_running(false);
+                        ctx.request_repaint();
+                        continue;
+                    }
 
                     let mut retries_done = 0;
                     loop {
@@ -248,7 +297,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 window_title_ui,
                 window_capture_ui,
                 config_clone.capture_mode.clone(),
-            )))
+                db,
+                inventory,
+            )
+            .with_snapit_receiver(snapit_receiver)))
         }),
     )
     .map_err(|e| Box::new(e) as Box<dyn Error>)?;
@@ -258,9 +310,98 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Whether the UI should run on X11, which under Wayland means XWayland.
+///
+/// Wayland lets no window stay on top of others or choose its position, so overlays would be
+/// hidden behind the game and Snap-it labels would not line up with the tiles. Warframe runs
+/// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
+/// `WFINFO_BACKEND=wayland` keeps the default backend.
+fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
+    has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
+}
+
+/// Captures the inventory screen, runs Snap-it and sends the result to the UI.
+fn run_snapit(
+    config: &Config,
+    window_title: &str,
+    window_capture: &WindowCaptureState,
+    database: &Database,
+    sender: &mpsc::Sender<SnapCapture>,
+) {
+    info!("Snap-it: capturing");
+    let (image, origin) =
+        match capture_image_with_origin(&config.capture_mode, window_title, window_capture) {
+            Ok(capture) => capture,
+            Err(err) => {
+                error!("{err}");
+                return;
+            }
+        };
+    let result = match snap(&image, database) {
+        Ok(result) => result,
+        Err(err) => {
+            error!("Snap-it failed: {err}");
+            return;
+        }
+    };
+    info!("Snap-it: {} parts recognized", result.items.len());
+    for item in &result.items {
+        info!(
+            "\t{} x{}\t{}p\t{}d",
+            item.item_name, item.count, item.platinum, item.ducats
+        );
+    }
+    if config.save_screenshots
+        && let Err(err) = save_snapit_screenshot(&image, &result)
+    {
+        error!("Failed to save Snap-it screenshot: {err}");
+    }
+    if let Err(err) = sender.send(SnapCapture { result, origin }) {
+        error!("Failed to send Snap-it result to UI: {err}");
+    }
+}
+
+/// Loads the inventory. If it cannot be read, the app keeps running with an inventory that
+/// is not saved, so the existing file is never overwritten.
+fn load_inventory(config: &Config) -> InventoryState {
+    let path = match inventory_path(config) {
+        Ok(path) => path,
+        Err(err) => {
+            error!("{err:#}");
+            let state = InventoryState::in_memory(Inventory::default());
+            state.set_error(format!("Inventory is not saved: {err:#}"));
+            return state;
+        }
+    };
+
+    match Inventory::load(&path) {
+        Ok(inventory) => {
+            info!("Loaded inventory from {}", path.display());
+            InventoryState::new(inventory, path)
+        }
+        Err(err) => {
+            error!("Failed to load inventory: {err:#}");
+            let state = InventoryState::in_memory(Inventory::default());
+            state.set_error(format!(
+                "Failed to load inventory, changes are not saved: {err:#}"
+            ));
+            state
+        }
+    }
+}
+
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn x11_backend_is_preferred_when_available() {
+        assert!(prefer_x11_backend(true, None));
+        assert!(prefer_x11_backend(true, Some("x11")));
+        assert!(!prefer_x11_backend(true, Some("wayland")));
+        assert!(!prefer_x11_backend(true, Some("Wayland")));
+        assert!(!prefer_x11_backend(false, None));
+    }
 
     #[test]
     fn retries_automatic_capture_without_rewards_while_screen_is_open() {

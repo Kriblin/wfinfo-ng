@@ -22,6 +22,10 @@ pub struct Args {
     #[arg(long)]
     pub hotkey: Option<String>,
 
+    /// Hotkey for Snap-it on the inventory screen
+    #[arg(long)]
+    pub snapit_hotkey: Option<String>,
+
     /// Delay in milliseconds after detection before capturing the screen
     #[arg(long)]
     pub capture_delay_ms: Option<u64>,

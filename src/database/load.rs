@@ -11,14 +11,14 @@ use crate::{
     },
 };
 
-use super::{Database, Item};
+use super::{Database, Item, PrimeSet, SetPart};
 
 impl Database {
     pub fn load_from_file(prices_path: &Path, filtered_items_path: &Path) -> Result<Database> {
         let price_table = Self::load_prices(prices_path)?;
         let filtered_items = Self::load_filtered_items(filtered_items_path)?;
 
-        let mut items = Self::process_items(
+        let (mut items, sets) = Self::process_items(
             filtered_items.eqmt,
             filtered_items.ignored_items,
             &price_table,
@@ -28,16 +28,7 @@ impl Database {
             item.platinum = 35.0 / 3.0;
         };
 
-        let match_keys = items
-            .iter()
-            .map(|item| item.drop_name.replace(' ', ""))
-            .collect();
-
-        Ok(Database {
-            items,
-            match_keys,
-            relics: filtered_items.relics,
-        })
+        Ok(Database::new(items, sets, filtered_items.relics))
     }
 
     /// Loads the database from the snapshot in `test-data/`.
@@ -85,65 +76,94 @@ impl Database {
         eqmt: HashMap<String, EquipmentItem>,
         ignored_items: HashMap<String, DucatItem>,
         price_table: &HashMap<String, f32>,
-    ) -> Vec<Item> {
-        eqmt.into_iter()
-            .flat_map(|(equipment_name, equipment_item)| {
-                let item_type = equipment_item.item_type;
-                let set_name = format!("{} Set", equipment_name);
-                let set_platinum = price_table.get(&set_name).copied();
-                if set_platinum.is_none() {
-                    warn!("Failed to find price for item: {}", set_name);
+    ) -> (Vec<Item>, Vec<PrimeSet>) {
+        let mut items = Vec::new();
+        let mut sets = Vec::new();
+
+        for (equipment_name, equipment_item) in eqmt {
+            let item_type = equipment_item.item_type;
+            let set_name = format!("{} Set", equipment_name);
+            let set_platinum = price_table.get(&set_name).copied();
+            if set_platinum.is_none() {
+                warn!("Failed to find price for item: {}", set_name);
+            }
+
+            let mut parts = Vec::new();
+            for (name, ducat_item) in equipment_item.parts {
+                let drop_name = drop_name_for(&name, item_type);
+                let platinum = price_table
+                    .get(&name)
+                    .or_else(|| price_table.get(&format!("{} Blueprint", name)))
+                    .copied();
+
+                match platinum {
+                    Some(platinum) => items.push(Item {
+                        name: name.clone(),
+                        drop_name: drop_name.clone(),
+                        platinum,
+                        ducats: ducat_item.ducats,
+                    }),
+                    None => warn!("Failed to find price for item: {}", name),
                 }
-                let set_item = set_platinum.map(|platinum| Item {
+
+                parts.push(SetPart {
+                    name,
+                    drop_name,
+                    required: ducat_item.count.max(1),
+                    platinum: platinum.unwrap_or(0.0),
+                    ducats: ducat_item.ducats,
+                    vaulted: ducat_item.vaulted,
+                });
+            }
+            parts.sort_by(|a, b| a.name.cmp(&b.name));
+
+            if let Some(platinum) = set_platinum {
+                items.push(Item {
                     name: set_name.clone(),
-                    drop_name: set_name,
+                    drop_name: set_name.clone(),
                     platinum,
                     ducats: 0,
                 });
-                equipment_item
-                    .parts
-                    .into_iter()
-                    .filter_map(move |(name, ducat_item)| {
-                        let item_is_part = name.ends_with("Systems")
-                            || name.ends_with("Neuroptics")
-                            || name.ends_with("Chassis")
-                            || name.ends_with("Harness")
-                            || name.ends_with("Wings");
+            }
 
-                        let drop_name = match item_type {
-                            EquipmentType::Warframes | EquipmentType::Archwing
-                                if item_is_part && !name.ends_with("Blueprint") =>
-                            {
-                                format!("{} Blueprint", name)
-                            }
-                            _ => name.to_owned(),
-                        };
+            sets.push(PrimeSet {
+                name: set_name,
+                item_type,
+                vaulted: equipment_item.vaulted,
+                platinum: set_platinum,
+                parts,
+            });
+        }
 
-                        let platinum = price_table
-                            .get(&name)
-                            .or_else(|| price_table.get(&format!("{} Blueprint", name)))
-                            .copied()
-                            .or_else(|| {
-                                warn!("Failed to find price for item: {}", name);
-                                None
-                            })?;
+        items.extend(ignored_items.into_keys().map(|name| Item {
+            name: name.to_owned(),
+            drop_name: name.to_owned(),
+            platinum: 0.0,
+            ducats: 0,
+        }));
+        sets.sort_by(|a, b| a.name.cmp(&b.name));
 
-                        Some(Item {
-                            name,
-                            drop_name,
-                            platinum,
-                            ducats: ducat_item.ducats,
-                        })
-                    })
-                    .chain(set_item)
-            })
-            .chain(ignored_items.into_keys().map(|name| Item {
-                name: name.to_owned(),
-                drop_name: name.to_owned(),
-                platinum: 0.0,
-                ducats: 0,
-            }))
-            .collect()
+        (items, sets)
+    }
+}
+
+/// Name of a part as it appears on the reward screen.
+///
+/// Warframe and Archwing components drop as blueprints, e.g. "Titania Prime Systems Blueprint".
+fn drop_name_for(name: &str, item_type: EquipmentType) -> String {
+    let item_is_part = name.ends_with("Systems")
+        || name.ends_with("Neuroptics")
+        || name.ends_with("Chassis")
+        || name.ends_with("Harness")
+        || name.ends_with("Wings");
+
+    match item_type {
+        EquipmentType::Warframes | EquipmentType::Archwing
+            if item_is_part && !name.ends_with("Blueprint") =>
+        {
+            format!("{} Blueprint", name)
+        }
+        _ => name.to_owned(),
     }
 }
 

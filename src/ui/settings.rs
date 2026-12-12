@@ -20,9 +20,11 @@ pub struct SettingsState {
     pub game_log_file_path: String,
     pub window_name: String,
     pub hotkey: String,
+    pub snapit_hotkey: String,
     pub capture_delay_ms: u64,
     pub prices_file_path: String,
     pub items_file_path: String,
+    pub inventory_file_path: String,
     pub log_level: String,
     pub log_timestamps: bool,
     pub save_screenshots: bool,
@@ -39,6 +41,7 @@ impl SettingsState {
                 .unwrap_or_default(),
             window_name: config.window_name.clone(),
             hotkey: config.hotkey.clone(),
+            snapit_hotkey: config.snapit_hotkey.clone(),
             capture_delay_ms: config.capture_delay_ms,
             prices_file_path: config
                 .prices_file_path
@@ -47,6 +50,11 @@ impl SettingsState {
                 .unwrap_or_default(),
             items_file_path: config
                 .items_file_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            inventory_file_path: config
+                .inventory_file_path
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
@@ -62,9 +70,11 @@ impl SettingsState {
             game_log_file_path: Self::parse_optional_path(&self.game_log_file_path),
             window_name: self.window_name.trim().to_string(),
             hotkey: self.hotkey.trim().to_string(),
+            snapit_hotkey: self.snapit_hotkey.trim().to_string(),
             capture_delay_ms: self.capture_delay_ms,
             prices_file_path: Self::parse_optional_path(&self.prices_file_path),
             items_file_path: Self::parse_optional_path(&self.items_file_path),
+            inventory_file_path: Self::parse_optional_path(&self.inventory_file_path),
             log_level: self.log_level.trim().to_string(),
             log_timestamps: self.log_timestamps,
             save_screenshots: self.save_screenshots,
@@ -140,6 +150,9 @@ impl SettingsApp {
         ui.label("Hotkey");
         ui.text_edit_singleline(&mut self.state.hotkey);
 
+        ui.label("Snap-it hotkey (inventory screen)");
+        ui.text_edit_singleline(&mut self.state.snapit_hotkey);
+
         ui.label("Capture delay (ms)");
         ui.add(egui::DragValue::new(&mut self.state.capture_delay_ms).speed(50));
 
@@ -152,6 +165,9 @@ impl SettingsApp {
         if prices_path_response.changed() || items_path_response.changed() {
             self.refresh_database_cache_status();
         }
+
+        ui.label("Inventory file path (empty = default, applies after restart)");
+        ui.text_edit_singleline(&mut self.state.inventory_file_path);
 
         ui.label("Log level");
         ui.text_edit_singleline(&mut self.state.log_level);
@@ -350,9 +366,11 @@ mod tests {
             game_log_file_path: Some(PathBuf::from("/tmp/EE.log")),
             window_name: "WarframeTest".to_string(),
             hotkey: "F9".to_string(),
+            snapit_hotkey: "shift+F9".to_string(),
             capture_delay_ms: 2500,
             prices_file_path: Some(PathBuf::from("/tmp/prices.json")),
             items_file_path: Some(PathBuf::from("/tmp/items.json")),
+            inventory_file_path: Some(PathBuf::from("/tmp/inventory.json")),
             log_level: "debug".to_string(),
             log_timestamps: true,
             save_screenshots: false,
@@ -365,9 +383,11 @@ mod tests {
         assert_eq!(rebuilt.game_log_file_path, config.game_log_file_path);
         assert_eq!(rebuilt.window_name, config.window_name);
         assert_eq!(rebuilt.hotkey, config.hotkey);
+        assert_eq!(rebuilt.snapit_hotkey, config.snapit_hotkey);
         assert_eq!(rebuilt.capture_delay_ms, config.capture_delay_ms);
         assert_eq!(rebuilt.prices_file_path, config.prices_file_path);
         assert_eq!(rebuilt.items_file_path, config.items_file_path);
+        assert_eq!(rebuilt.inventory_file_path, config.inventory_file_path);
         assert_eq!(rebuilt.log_level, config.log_level);
         assert_eq!(rebuilt.log_timestamps, config.log_timestamps);
         assert_eq!(rebuilt.capture_mode, config.capture_mode);
@@ -392,9 +412,11 @@ mod tests {
             game_log_file_path: Some(PathBuf::from("/tmp/EE.log")),
             window_name: "WarframeTest".to_string(),
             hotkey: "F10".to_string(),
+            snapit_hotkey: "shift+F10".to_string(),
             capture_delay_ms: 1750,
             prices_file_path: None,
             items_file_path: None,
+            inventory_file_path: None,
             log_level: "info".to_string(),
             log_timestamps: false,
             save_screenshots: false,

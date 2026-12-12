@@ -4,7 +4,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use eframe::egui;
@@ -13,12 +13,16 @@ use log::debug;
 use crate::{
     capture::source::find_window_by_title,
     config::CaptureMode,
+    database::Database,
     theme::Theme,
     ui::{
-        overlay::{OverlayState, Reward, draw_overlay, draw_reward_list},
+        inventory::InventoryApp,
+        overlay::{OverlayState, Reward, draw_overlay, draw_reward_list, refresh_ownership},
         settings::SettingsApp,
+        snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
         state::{
-            DetectionState, LastCaptureState, MainUiState, WindowCaptureState, WindowTitleState,
+            DetectionState, InventoryState, LastCaptureState, MainUiState, WindowCaptureState,
+            WindowTitleState,
         },
     },
 };
@@ -36,8 +40,40 @@ pub struct MainApp {
     overlay_active: bool,
     settings_open: Arc<AtomicBool>,
     settings_app: Arc<Mutex<SettingsApp>>,
+    database: Arc<Database>,
+    inventory: InventoryState,
+    /// Inventory revision the shown reward ownership was computed from.
+    ownership_revision: u64,
+    inventory_open: Arc<AtomicBool>,
+    inventory_app: Arc<Mutex<InventoryApp>>,
+    snapit_receiver: Option<mpsc::Receiver<SnapCapture>>,
+    snapit_open: Arc<AtomicBool>,
+    snapit_app: Arc<Mutex<SnapItApp>>,
+    /// When the tile labels of the last Snap-it were shown, while they are visible.
+    snapit_overlay_since: Option<Instant>,
     last_window_check: std::time::Instant,
 }
+
+/// A transparent, click-through window that stays above the game.
+///
+/// "Always on top" is not enough: window managers such as KWin stack an active fullscreen
+/// window above it, so the overlay disappears as soon as the game is clicked. On X11 (which
+/// includes XWayland) the window is therefore override-redirect: the window manager leaves it
+/// alone, keeps it above all managed windows and uses its exact position. Native Wayland
+/// ignores both settings.
+fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_always_on_top()
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_mouse_passthrough(true)
+        .with_taskbar(false)
+        .with_override_redirect(true)
+}
+
+/// How long the Snap-it labels stay over the inventory tiles.
+const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl MainApp {
     pub fn new(
@@ -46,6 +82,8 @@ impl MainApp {
         window_title_state: WindowTitleState,
         window_capture_state: WindowCaptureState,
         capture_mode: CaptureMode,
+        database: Arc<Database>,
+        inventory: InventoryState,
     ) -> Self {
         let window_title_input = window_title_state.get();
         if capture_mode == CaptureMode::Monitor {
@@ -65,8 +103,63 @@ impl MainApp {
             overlay_active: false,
             settings_open: Arc::new(AtomicBool::new(false)),
             settings_app: Arc::new(Mutex::new(SettingsApp::new())),
+            inventory_app: Arc::new(Mutex::new(InventoryApp::new(
+                database.clone(),
+                inventory.clone(),
+            ))),
+            ownership_revision: inventory.revision(),
+            snapit_receiver: None,
+            snapit_open: Arc::new(AtomicBool::new(false)),
+            snapit_app: Arc::new(Mutex::new(SnapItApp::new(
+                database.clone(),
+                inventory.clone(),
+            ))),
+            snapit_overlay_since: None,
+            database,
+            inventory,
+            inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
         }
+    }
+
+    /// Receives Snap-it results from the capture thread.
+    pub fn with_snapit_receiver(mut self, receiver: mpsc::Receiver<SnapCapture>) -> Self {
+        self.snapit_receiver = Some(receiver);
+        self
+    }
+
+    /// Shows a new Snap-it result in its window and over the inventory tiles.
+    fn receive_snapit(&mut self, ctx: &egui::Context) {
+        let Some(capture) = self
+            .snapit_receiver
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
+        else {
+            return;
+        };
+        if let Ok(mut app) = self.snapit_app.lock() {
+            app.set_capture(capture);
+        }
+        self.snapit_open.store(true, Ordering::SeqCst);
+        self.snapit_overlay_since = Some(Instant::now());
+        ctx.request_repaint();
+    }
+
+    /// Recomputes reward ownership if the inventory changed since it was last computed.
+    fn sync_ownership(&mut self) {
+        let revision = self.inventory.revision();
+        if revision == self.ownership_revision {
+            return;
+        }
+        self.ownership_revision = revision;
+        if let Some(rewards) = self.last_capture_state.rewards_mut() {
+            refresh_ownership(rewards, &self.database, &self.inventory);
+        }
+        refresh_ownership(
+            &mut self.overlay_state.rewards,
+            &self.database,
+            &self.inventory,
+        );
     }
 }
 
@@ -85,7 +178,20 @@ impl eframe::App for MainApp {
             }
         }
 
-        let did_update = if let Ok((rewards, _, _)) = self.reward_receiver.try_recv() {
+        self.sync_ownership();
+        self.receive_snapit(ctx);
+
+        if let Some(since) = self.snapit_overlay_since {
+            if since.elapsed() >= SNAPIT_OVERLAY_TIMEOUT {
+                self.snapit_overlay_since = None;
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(SNAPIT_OVERLAY_TIMEOUT - since.elapsed());
+            }
+        }
+
+        let did_update = if let Ok((mut rewards, _, _)) = self.reward_receiver.try_recv() {
+            refresh_ownership(&mut rewards, &self.database, &self.inventory);
             self.last_capture_state.update(rewards.clone());
             self.overlay_state.set_rewards(rewards);
             true
@@ -118,7 +224,19 @@ impl eframe::App for MainApp {
         }
     }
 
+    /// Transparent, so the overlay windows show the game behind them. The main window paints
+    /// its own background in [`Self::ui`].
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+
+        // The inventory may have changed in the inventory window since `logic` ran.
+        self.sync_ownership();
+
         egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("WFinfo-ng");
@@ -126,6 +244,16 @@ impl eframe::App for MainApp {
                     if ui.button("Settings").clicked() {
                         self.ui_state.open_settings();
                         self.settings_open.store(true, Ordering::SeqCst);
+                    }
+                    if ui.button("Inventory").clicked() {
+                        self.inventory_open.store(true, Ordering::SeqCst);
+                    }
+                    if ui
+                        .button("Snap-it")
+                        .on_hover_text("Results of the last inventory scan")
+                        .clicked()
+                    {
+                        self.snapit_open.store(true, Ordering::SeqCst);
                     }
                 });
             });
@@ -177,6 +305,9 @@ impl eframe::App for MainApp {
             if let Some(error) = &self.ui_state.last_error {
                 ui.colored_label(egui::Color32::RED, error);
             }
+            if let Some(error) = self.inventory.last_error() {
+                ui.colored_label(egui::Color32::RED, error);
+            }
 
             ui.separator();
 
@@ -186,7 +317,7 @@ impl eframe::App for MainApp {
                     Some([]) => {
                         ui.label("The last capture did not contain any rewards.");
                     }
-                    Some(rewards) => draw_reward_list(ui, rewards),
+                    Some(rewards) => draw_reward_list(ui, rewards, Some(&self.inventory)),
                     None => {
                         ui.label("No capture result yet.");
                     }
@@ -227,14 +358,106 @@ impl eframe::App for MainApp {
                 );
             }
 
+            if self.inventory_open.load(Ordering::SeqCst) {
+                let inventory_open = self.inventory_open.clone();
+                let inventory_app = self.inventory_app.clone();
+                let inventory_builder = egui::ViewportBuilder::default()
+                    .with_title("WFinfo-ng Inventory")
+                    .with_inner_size([720.0, 640.0]);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-inventory"),
+                    inventory_builder,
+                    move |viewport_ui, _class| {
+                        if viewport_ui
+                            .ctx()
+                            .input(|input| input.viewport().close_requested())
+                        {
+                            inventory_open.store(false, Ordering::SeqCst);
+                            viewport_ui.ctx().request_repaint();
+                            return;
+                        }
+
+                        egui::CentralPanel::default().show(viewport_ui, |ui| {
+                            match inventory_app.lock() {
+                                Ok(mut inventory_app) => inventory_app.ui(ui),
+                                Err(_) => {
+                                    ui.colored_label(
+                                        egui::Color32::RED,
+                                        "Inventory UI state is unavailable",
+                                    );
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+
+            if self.snapit_open.load(Ordering::SeqCst) {
+                let snapit_open = self.snapit_open.clone();
+                let snapit_app = self.snapit_app.clone();
+                let snapit_builder = egui::ViewportBuilder::default()
+                    .with_title("WFinfo-ng Snap-it")
+                    .with_inner_size([760.0, 520.0]);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-snapit"),
+                    snapit_builder,
+                    move |viewport_ui, _class| {
+                        if viewport_ui
+                            .ctx()
+                            .input(|input| input.viewport().close_requested())
+                        {
+                            snapit_open.store(false, Ordering::SeqCst);
+                            viewport_ui.ctx().request_repaint();
+                            return;
+                        }
+
+                        egui::CentralPanel::default().show(viewport_ui, |ui| {
+                            match snapit_app.lock() {
+                                Ok(mut snapit_app) => snapit_app.ui(ui),
+                                Err(_) => {
+                                    ui.colored_label(
+                                        egui::Color32::RED,
+                                        "Snap-it UI state is unavailable",
+                                    );
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+
+            if self.overlay_enabled
+                && self.snapit_overlay_since.is_some()
+                && let Ok(snapit_app) = self.snapit_app.lock()
+                && let Some(capture) = snapit_app.capture()
+                && !capture.result.items.is_empty()
+            {
+                let labels = self
+                    .inventory
+                    .read(|inventory| tile_labels(capture, inventory, &self.database));
+                let (position, size) = overlay_bounds(capture);
+                // Native Wayland ignores window positions and "always on top"; the app runs on
+                // X11/XWayland where it can (see `prefer_x11_backend`) so the labels line up.
+                let labels_builder = overlay_viewport("WFinfo-ng Snap-it Labels")
+                    .with_position(position)
+                    .with_inner_size(size);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-snapit-overlay"),
+                    labels_builder,
+                    move |viewport_ui, _class| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(viewport_ui, |ui| draw_tile_labels(ui, &labels));
+                    },
+                );
+            }
+
             if self.overlay_enabled && self.overlay_active {
                 let overlay_snapshot = self.overlay_state.clone();
-                let overlay_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-ng Overlay")
-                    .with_always_on_top()
-                    .with_decorations(false)
-                    .with_transparent(true)
-                    .with_mouse_passthrough(true);
+                let overlay_builder = overlay_viewport("WFinfo-ng Overlay");
 
                 ui.ctx().show_viewport_deferred(
                     egui::ViewportId::from_hash_of("wfinfo-overlay"),

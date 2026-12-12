@@ -3,9 +3,18 @@ use log::debug;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use crate::{database::Database, inventory::Ownership, ui::state::InventoryState};
+
+pub(crate) const NEEDED_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reward {
+    /// Name as shown on the reward screen.
     pub name: String,
+    /// Canonical item name, used for inventory lookups.
+    pub item_name: String,
+    /// Inventory status, if the item is part of a prime set.
+    pub ownership: Option<Ownership>,
     pub platinum: f32,
     pub ducats: usize,
     pub is_best: bool,
@@ -59,16 +68,27 @@ impl OverlayState {
     }
 }
 
+/// Recomputes the inventory status of each reward.
+pub fn refresh_ownership(rewards: &mut [Reward], database: &Database, inventory: &InventoryState) {
+    inventory.read(|inventory| {
+        for reward in rewards {
+            reward.ownership = inventory.ownership(database, &reward.item_name);
+        }
+    });
+}
+
 pub fn draw_overlay(ui: &mut egui::Ui, state: &OverlayState) {
     if !state.rewards.is_empty() {
         ui.heading(egui::RichText::new("Rewards").color(egui::Color32::WHITE));
-        draw_reward_list_with_style(ui, &state.rewards, RewardListStyle::Overlay);
+        draw_reward_list_with_style(ui, &state.rewards, RewardListStyle::Overlay, None);
     }
 }
 
 /// Draw rewards using the surrounding UI's normal text colors.
-pub fn draw_reward_list(ui: &mut egui::Ui, rewards: &[Reward]) {
-    draw_reward_list_with_style(ui, rewards, RewardListStyle::MainWindow);
+///
+/// With an `inventory`, rewards that belong to a prime set get buttons to change the owned count.
+pub fn draw_reward_list(ui: &mut egui::Ui, rewards: &[Reward], inventory: Option<&InventoryState>) {
+    draw_reward_list_with_style(ui, rewards, RewardListStyle::MainWindow, inventory);
 }
 
 #[derive(Clone, Copy)]
@@ -77,14 +97,82 @@ enum RewardListStyle {
     MainWindow,
 }
 
-fn draw_reward_list_with_style(ui: &mut egui::Ui, rewards: &[Reward], style: RewardListStyle) {
-    for chunk in rewards.chunks(4) {
+fn draw_reward_list_with_style(
+    ui: &mut egui::Ui,
+    rewards: &[Reward],
+    style: RewardListStyle,
+    inventory: Option<&InventoryState>,
+) {
+    for (chunk_index, chunk) in rewards.chunks(4).enumerate() {
         ui.columns(4, |columns| {
             for (i, reward) in chunk.iter().enumerate() {
-                columns[i].vertical(|ui| draw_reward(ui, reward, style));
+                columns[i].push_id(chunk_index * 4 + i, |ui| {
+                    ui.vertical(|ui| {
+                        draw_reward(ui, reward, style);
+                        draw_ownership(ui, reward, style);
+                        if let Some(inventory) = inventory {
+                            draw_inventory_buttons(ui, reward, inventory);
+                        }
+                    });
+                });
             }
         });
     }
+}
+
+pub(crate) fn ownership_text(ownership: &Ownership) -> String {
+    let mut text = format!("Owned {}/{}", ownership.owned, ownership.required);
+    if ownership.set_mastered {
+        text.push_str(" · Mastered");
+    } else if ownership.is_needed() {
+        text.push_str(" · NEEDED");
+    }
+    text
+}
+
+fn draw_ownership(ui: &mut egui::Ui, reward: &Reward, style: RewardListStyle) {
+    let Some(ownership) = &reward.ownership else {
+        return;
+    };
+    let text = ownership_text(ownership);
+    match style {
+        RewardListStyle::Overlay => {
+            let color = if ownership.is_needed() {
+                NEEDED_COLOR
+            } else {
+                egui::Color32::LIGHT_GRAY
+            };
+            ui.label(egui::RichText::new(text).color(color).strong());
+        }
+        RewardListStyle::MainWindow if ownership.is_needed() => {
+            ui.strong(text);
+        }
+        RewardListStyle::MainWindow => {
+            ui.weak(text);
+        }
+    }
+}
+
+fn draw_inventory_buttons(ui: &mut egui::Ui, reward: &Reward, inventory: &InventoryState) {
+    let Some(ownership) = &reward.ownership else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("+1")
+            .on_hover_text("Add one to the inventory")
+            .clicked()
+        {
+            inventory.update(|inventory| inventory.adjust(&reward.item_name, 1));
+        }
+        if ui
+            .add_enabled(ownership.owned > 0, egui::Button::new("−1").small())
+            .on_hover_text("Remove one from the inventory")
+            .clicked()
+        {
+            inventory.update(|inventory| inventory.adjust(&reward.item_name, -1));
+        }
+    });
 }
 
 fn draw_reward(ui: &mut egui::Ui, reward: &Reward, style: RewardListStyle) {
@@ -187,6 +275,8 @@ mod tests {
         let mut state = OverlayState::new();
         let rewards = vec![Reward {
             name: "Test Item".to_string(),
+            item_name: "Test Item".to_string(),
+            ownership: None,
             platinum: 10.0,
             ducats: 15,
             is_best: true,
@@ -202,6 +292,8 @@ mod tests {
         let mut state = OverlayState::new();
         let rewards = vec![Reward {
             name: "Test Item".to_string(),
+            item_name: "Test Item".to_string(),
+            ownership: None,
             platinum: 10.0,
             ducats: 15,
             is_best: true,
@@ -214,10 +306,69 @@ mod tests {
     }
 
     #[test]
+    fn ownership_text_marks_needed_and_mastered() {
+        let mut ownership = Ownership {
+            owned: 1,
+            required: 2,
+            set_mastered: false,
+        };
+        assert_eq!(ownership_text(&ownership), "Owned 1/2 · NEEDED");
+
+        ownership.owned = 2;
+        assert_eq!(ownership_text(&ownership), "Owned 2/2");
+
+        ownership.set_mastered = true;
+        assert_eq!(ownership_text(&ownership), "Owned 2/2 · Mastered");
+    }
+
+    #[test]
+    fn refresh_ownership_uses_inventory() {
+        use crate::inventory::Inventory;
+
+        let db = Database::load_test_data().expect("Failed to load database");
+        let inventory = InventoryState::in_memory(Inventory::default());
+        inventory.update(|inventory| inventory.adjust("Afuris Prime Barrel", 1));
+
+        let mut rewards = vec![
+            Reward {
+                name: "Afuris Prime Barrel".to_string(),
+                item_name: "Afuris Prime Barrel".to_string(),
+                ownership: None,
+                platinum: 5.0,
+                ducats: 15,
+                is_best: false,
+                set_info: String::new(),
+            },
+            Reward {
+                name: "Forma Blueprint".to_string(),
+                item_name: "Forma Blueprint".to_string(),
+                ownership: None,
+                platinum: 11.0,
+                ducats: 0,
+                is_best: true,
+                set_info: String::new(),
+            },
+        ];
+        refresh_ownership(&mut rewards, &db, &inventory);
+
+        assert_eq!(
+            rewards[0].ownership,
+            Some(Ownership {
+                owned: 1,
+                required: 2,
+                set_mastered: false
+            })
+        );
+        assert_eq!(rewards[1].ownership, None);
+    }
+
+    #[test]
     fn test_timeout_clears_rewards() {
         let mut state = OverlayState::new();
         state.rewards = vec![Reward {
             name: "Test Item".to_string(),
+            item_name: "Test Item".to_string(),
+            ownership: None,
             platinum: 10.0,
             ducats: 15,
             is_best: true,

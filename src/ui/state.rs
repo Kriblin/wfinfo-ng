@@ -1,9 +1,14 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
-use crate::ui::overlay::Reward;
+use log::error;
+
+use crate::{inventory::Inventory, ui::overlay::Reward};
 
 #[derive(Debug, Default)]
 pub struct LastCaptureState {
@@ -19,6 +24,97 @@ impl LastCaptureState {
 
     pub fn rewards(&self) -> Option<&[Reward]> {
         self.rewards.as_deref()
+    }
+
+    pub fn rewards_mut(&mut self) -> Option<&mut [Reward]> {
+        self.rewards.as_deref_mut()
+    }
+}
+
+/// Inventory shared between the main window, the inventory window and the overlay.
+///
+/// Every change is saved right away. `revision` increases on each change, so views can tell
+/// when derived data (such as reward ownership) has to be recomputed.
+#[derive(Clone, Debug)]
+pub struct InventoryState {
+    inventory: Arc<Mutex<Inventory>>,
+    path: Option<Arc<PathBuf>>,
+    revision: Arc<AtomicU64>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl InventoryState {
+    /// Inventory backed by the file at `path`.
+    pub fn new(inventory: Inventory, path: PathBuf) -> Self {
+        Self::build(inventory, Some(Arc::new(path)))
+    }
+
+    /// Inventory that is never written to disk.
+    pub fn in_memory(inventory: Inventory) -> Self {
+        Self::build(inventory, None)
+    }
+
+    fn build(inventory: Inventory, path: Option<Arc<PathBuf>>) -> Self {
+        Self {
+            inventory: Arc::new(Mutex::new(inventory)),
+            path,
+            revision: Arc::new(AtomicU64::new(0)),
+            last_error: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn read<R>(&self, f: impl FnOnce(&Inventory) -> R) -> R {
+        let guard = self
+            .inventory
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&guard)
+    }
+
+    /// Applies `f` to the inventory and saves it if it changed.
+    pub fn update<R>(&self, f: impl FnOnce(&mut Inventory) -> R) -> R {
+        let mut guard = self
+            .inventory
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = guard.clone();
+        let result = f(&mut guard);
+        if *guard == before {
+            return result;
+        }
+        self.revision.fetch_add(1, Ordering::SeqCst);
+
+        if let Some(path) = &self.path {
+            let save_result = guard.save(path);
+            drop(guard);
+            let message = save_result.err().map(|err| {
+                error!("Failed to save inventory: {err:#}");
+                format!("Failed to save inventory: {err:#}")
+            });
+            if let Ok(mut last_error) = self.last_error.lock() {
+                *last_error = message;
+            }
+        }
+        result
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub fn path(&self) -> Option<&PathBuf> {
+        self.path.as_deref()
+    }
+
+    /// Shows an error in the UI, e.g. when the inventory file could not be loaded.
+    pub fn set_error(&self, message: String) {
+        if let Ok(mut last_error) = self.last_error.lock() {
+            *last_error = Some(message);
+        }
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|error| error.clone())
     }
 }
 
@@ -150,6 +246,8 @@ mod tests {
     fn reward(name: &str) -> Reward {
         Reward {
             name: name.to_string(),
+            item_name: name.to_string(),
+            ownership: None,
             platinum: 10.0,
             ducats: 15,
             is_best: false,
@@ -186,6 +284,24 @@ mod tests {
         state.update(Vec::new());
 
         assert_eq!(state.rewards(), Some(&[reward("Previous")][..]));
+    }
+
+    #[test]
+    fn inventory_state_shares_changes_and_tracks_revision() {
+        let state = InventoryState::in_memory(Inventory::default());
+        let clone = state.clone();
+        assert_eq!(state.revision(), 0);
+
+        clone.update(|inventory| inventory.adjust("Afuris Prime Barrel", 1));
+        assert_eq!(
+            state.read(|inventory| inventory.owned("Afuris Prime Barrel")),
+            1
+        );
+        assert_eq!(state.revision(), 1);
+
+        // A no-op update does not bump the revision.
+        state.update(|inventory| inventory.adjust("Afuris Prime Link", -1));
+        assert_eq!(state.revision(), 1);
     }
 
     #[test]
