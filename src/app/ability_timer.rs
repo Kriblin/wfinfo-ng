@@ -4,12 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clap::Parser;
 use eframe::egui::{self, Color32, Frame};
 use rdev::{EventType, Key};
 
-pub fn run() -> eframe::Result {
-    let arguments = Arguments::parse();
+pub fn run(arguments: Arguments) -> eframe::Result {
     let options = eframe::NativeOptions::default();
     eframe::run_native(
         "Warframe Ability Timer",
@@ -18,19 +16,13 @@ pub fn run() -> eframe::Result {
     )
 }
 
-#[derive(Parser, Debug)]
-/// Small tool to keep track of ESO ability timeouts in Warframe.
-///
-/// When one ability too often within a short time, Cephalon Simaris will disable that ability.
-/// This tool should help using your abilities as often as possible without getting them disabled
-/// by letting you know when you can safely use them again.
-///
-/// Example usage for Saryn's 4th: ability-timer 4 10
-struct Arguments {
+/// Arguments of `wfinfo ability-timer`; the help text is on [`crate::config::Command`].
+#[derive(clap::Args, Debug, Clone, PartialEq)]
+pub struct Arguments {
     /// Which ability key to look out for
-    ability_key_number: u8,
+    pub ability_key_number: u8,
     /// Minimum time between ability uses without angering Simaris
-    timeout: f32,
+    pub timeout: f32,
 }
 
 struct MyApp {

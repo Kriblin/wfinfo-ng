@@ -11,7 +11,7 @@ if [[ -n "${1:-}" && "${1#v}" != "$version" ]]; then
   exit 1
 fi
 
-bins=(wfinfo wfinfo-settings wfinfo-relics wfinfo-ability-timer)
+bins=(wfinfo)
 cargo build --locked --release $(printf -- '--bin %s ' "${bins[@]}")
 
 name="wfinfo-ng-${version}-x86_64-linux"

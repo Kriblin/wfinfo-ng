@@ -48,7 +48,6 @@ use crate::{
         state::{DetectionState, InventoryState, WindowCaptureState, WindowTitleState},
     },
 };
-use clap::Parser;
 use env_logger::{Builder, Env};
 use log::{debug, error, info, warn};
 
@@ -68,10 +67,8 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub fn run() -> Result<(), Box<dyn Error>> {
-    // Parse command-line arguments
-    let args = Args::parse();
-
+/// Runs the main app with the parsed command-line arguments.
+pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     // Load configuration from file
     let config_path = match &args.config_file {
         Some(path) => path.clone(),

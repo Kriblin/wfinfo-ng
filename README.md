@@ -10,7 +10,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **OCR Integration**: Uses Xberg Tesseract to read item names from screenshots.
 - **Value Lookup**: Displays platinum and ducat values for each detected item.
 - **Transparent Overlay**: Real-time overlay showing reward values directly over the game window.
-- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the UI runs through XWayland when it is available, because Wayland lets no window stay on top or choose its position; set `WFINFO_BACKEND=wayland` to run it as a native Wayland window instead.
+- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `wfinfo ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the UI runs through XWayland when it is available, because Wayland lets no window stay on top or choose its position; set `WFINFO_BACKEND=wayland` to run it as a native Wayland window instead.
 - **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
 - **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles, in a transparent window that stays on top of the game.
@@ -25,7 +25,7 @@ yay -S wfinfo-ng       # builds from source, links the system Tesseract
 yay -S wfinfo-ng-bin   # prebuilt binary from the latest release
 ```
 
-Both packages install `wfinfo`, `wfinfo-settings`, `wfinfo-relics` and `wfinfo-ability-timer`, plus a desktop entry. OCR data comes from `tesseract-data-eng` (`/usr/share/tessdata`).
+Both packages install the `wfinfo` binary (the app and its [tools](#tools)), plus a desktop entry. OCR data comes from `tesseract-data-eng` (`/usr/share/tessdata`).
 
 ### Prebuilt binaries
 
@@ -130,12 +130,16 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 - `src/snapit/`: Snap-it: reading item names and counts from the inventory screen.
 - `update.sh` / `update.bat`: Optional helper scripts for downloading Tesseract OCR language data.
 
-## Utility Binaries
+## Tools
 
-The project includes several specialized tools:
-- `wfinfo-settings`: Standalone settings window.
-- `wfinfo-ability-timer`: A small overlay tool to track ESO ability timeouts.
-- `wfinfo-relics`: CLI tool to calculate and display potential relic values.
+The tools share the `wfinfo` binary with the app and run as subcommands (`wfinfo help <tool>` shows their options):
+- `wfinfo settings`: Standalone settings window.
+- `wfinfo ability-timer <ability-key> <timeout>`: A small overlay to track ESO ability timeouts, e.g. `wfinfo ability-timer 4 10` for Saryn's 4th.
+- `wfinfo relics <lith|meso|neo|axi|tracedump> [count]`: Calculates and displays relic values, e.g. `wfinfo relics neo 2`.
+
+Up to 0.3 these were separate binaries (`wfinfo-settings`, `wfinfo-ability-timer`, `wfinfo-relics`). Merging them into one binary avoids shipping the GUI and OCR libraries several times and cuts the installed size by more than half.
+
+Development tools (built from source, not packaged):
 - `theme_tune`: Debugging tool for tuning UI theme detection and color ranges (not packaged).
 - `image`: Tool to batch process images for OCR verification and labeling (not packaged).
 - `snapit`: Runs Snap-it on inventory screenshots; `--write-labels` writes the results to `labels.json` next to the images, to be checked and used as test data (not packaged).
