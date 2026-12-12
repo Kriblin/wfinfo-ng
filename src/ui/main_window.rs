@@ -363,7 +363,7 @@ impl eframe::App for MainApp {
                 let inventory_app = self.inventory_app.clone();
                 let inventory_builder = egui::ViewportBuilder::default()
                     .with_title("WFinfo-rs Inventory")
-                    .with_inner_size([720.0, 640.0]);
+                    .with_inner_size([1120.0, 720.0]);
 
                 ui.ctx().show_viewport_deferred(
                     egui::ViewportId::from_hash_of("wfinfo-inventory"),
