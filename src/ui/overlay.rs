@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::{database::Database, inventory::Ownership, ui::state::InventoryState};
 
-const NEEDED_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
+pub(crate) const NEEDED_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reward {
@@ -120,7 +120,7 @@ fn draw_reward_list_with_style(
     }
 }
 
-fn ownership_text(ownership: &Ownership) -> String {
+pub(crate) fn ownership_text(ownership: &Ownership) -> String {
     let mut text = format!("Owned {}/{}", ownership.owned, ownership.required);
     if ownership.set_mastered {
         text.push_str(" · Mastered");

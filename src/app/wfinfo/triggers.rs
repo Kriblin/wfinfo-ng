@@ -31,8 +31,10 @@ const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) enum CaptureTrigger {
     /// A reward screen was found in the game log.
     Automatic,
-    /// The hotkey was pressed.
+    /// The detection hotkey was pressed.
     Manual,
+    /// The Snap-it hotkey was pressed on the inventory screen.
+    SnapIt,
 }
 
 /// Whether a reward screen is open, according to the game log. Shared with the capture thread,
@@ -201,8 +203,12 @@ pub(super) fn log_watcher(
     });
 }
 
-pub(super) fn hotkey_watcher(hotkey: HotKey, event_sender: mpsc::Sender<CaptureTrigger>) {
-    debug!("Watching hotkey: {hotkey:?}");
+/// Watches global hotkeys and sends the trigger bound to each one when it is pressed.
+pub(super) fn hotkey_watcher(
+    hotkeys: Vec<(HotKey, CaptureTrigger)>,
+    event_sender: mpsc::Sender<CaptureTrigger>,
+) {
+    debug!("Watching hotkeys: {hotkeys:?}");
     thread::spawn(move || {
         let manager = match GlobalHotKeyManager::new() {
             Ok(manager) => manager,
@@ -212,16 +218,31 @@ pub(super) fn hotkey_watcher(hotkey: HotKey, event_sender: mpsc::Sender<CaptureT
             }
         };
 
-        if let Err(err) = manager.register(hotkey) {
-            error!("Failed to register hotkey {:?}: {}", hotkey, err);
+        // A hotkey that cannot be registered (e.g. taken by another program) does not stop the
+        // others from working.
+        let registered: Vec<(u32, CaptureTrigger)> = hotkeys
+            .into_iter()
+            .filter_map(|(hotkey, trigger)| match manager.register(hotkey) {
+                Ok(()) => Some((hotkey.id(), trigger)),
+                Err(err) => {
+                    error!("Failed to register hotkey {:?}: {}", hotkey, err);
+                    None
+                }
+            })
+            .collect();
+        if registered.is_empty() {
             return;
         }
 
         while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
             debug!("Hotkey event: {:?}", event);
-            if event.state == HotKeyState::Pressed
-                && let Err(err) = event_sender.send(CaptureTrigger::Manual)
-            {
+            if event.state != HotKeyState::Pressed {
+                continue;
+            }
+            let Some(&(_, trigger)) = registered.iter().find(|(id, _)| *id == event.id) else {
+                continue;
+            };
+            if let Err(err) = event_sender.send(trigger) {
                 error!("Failed to send event: {}", err);
             }
         }

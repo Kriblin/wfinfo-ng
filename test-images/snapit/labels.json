@@ -1,0 +1,351 @@
+{
+  "Bildschirmfoto_20261212_154044.png": {
+    "theme": "Equinox",
+    "items": []
+  },
+  "Bildschirmfoto_20261212_154130.png": {
+    "theme": "Equinox",
+    "items": []
+  },
+  "Bildschirmfoto_20261212_154207.png": {
+    "theme": "Equinox",
+    "items": []
+  },
+  "Bildschirmfoto_20261212_154745.png": {
+    "theme": "Equinox",
+    "items": [
+      {
+        "name": "Sagek Prime Blueprint",
+        "count": 1
+      },
+      {
+        "name": "Vinquibus Blueprint",
+        "count": 11
+      },
+      {
+        "name": "Galariak Prime Blade",
+        "count": 2
+      },
+      {
+        "name": "Galariak Prime Handle",
+        "count": 2
+      },
+      {
+        "name": "Sagek Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Sagek Prime Receiver",
+        "count": 1
+      }
+    ]
+  },
+  "Bildschirmfoto_20261212_155553.png": {
+    "theme": "Equinox",
+    "items": [
+      {
+        "name": "Acceltra Prime Receiver",
+        "count": 1
+      },
+      {
+        "name": "Afentis Prime Handle",
+        "count": 1
+      },
+      {
+        "name": "Afuris Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Afuris Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akarius Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Akarius Prime Link",
+        "count": 2
+      },
+      {
+        "name": "Akarius Prime Receiver",
+        "count": 2
+      },
+      {
+        "name": "Akbolto Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Akbolto Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akbronco Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akjagara Prime Barrel",
+        "count": 1
+      },
+      {
+        "name": "Akjagara Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akjagara Prime Receiver",
+        "count": 1
+      },
+      {
+        "name": "Akmagnus Prime Link",
+        "count": 2
+      },
+      {
+        "name": "Aksomati Prime Barrel",
+        "count": 1
+      },
+      {
+        "name": "Aksomati Prime Receiver",
+        "count": 2
+      },
+      {
+        "name": "Akstiletto Prime Barrel",
+        "count": 1
+      },
+      {
+        "name": "Alternox Prime Barrel",
+        "count": 4
+      }
+    ]
+  },
+  "Bildschirmfoto_20261212_155657.png": {
+    "theme": "Equinox",
+    "items": [
+      {
+        "name": "Cedo Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Cedo Prime Receiver",
+        "count": 3
+      },
+      {
+        "name": "Cedo Prime Stock",
+        "count": 2
+      },
+      {
+        "name": "Cernos Prime Grip",
+        "count": 1
+      },
+      {
+        "name": "Cernos Prime String",
+        "count": 1
+      },
+      {
+        "name": "Cernos Prime Upper Limb",
+        "count": 2
+      },
+      {
+        "name": "Cobra & Crane Prime Blade",
+        "count": 1
+      },
+      {
+        "name": "Cobra & Crane Prime Hilt",
+        "count": 1
+      },
+      {
+        "name": "Corinth Prime Receiver",
+        "count": 1
+      },
+      {
+        "name": "Corvas Prime Receiver",
+        "count": 1
+      },
+      {
+        "name": "Daikyu Prime Grip",
+        "count": 1
+      },
+      {
+        "name": "Daikyu Prime Lower Limb",
+        "count": 1
+      },
+      {
+        "name": "Daikyu Prime String",
+        "count": 1
+      },
+      {
+        "name": "Daikyu Prime Upper Limb",
+        "count": 2
+      },
+      {
+        "name": "Destreza Prime Handle",
+        "count": 1
+      },
+      {
+        "name": "Dethcube Prime Carapace",
+        "count": 1
+      },
+      {
+        "name": "Dethcube Prime Systems",
+        "count": 2
+      },
+      {
+        "name": "Dual Kamas Prime Handle",
+        "count": 3
+      }
+    ]
+  },
+  "Bildschirmfoto_20261212_155933.png": {
+    "theme": "Stalker",
+    "items": [
+      {
+        "name": "Acceltra Prime Receiver",
+        "count": 1
+      },
+      {
+        "name": "Afentis Prime Handle",
+        "count": 1
+      },
+      {
+        "name": "Afuris Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Afuris Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akarius Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Akarius Prime Link",
+        "count": 2
+      },
+      {
+        "name": "Akarius Prime Receiver",
+        "count": 2
+      },
+      {
+        "name": "Akbolto Prime Barrel",
+        "count": 2
+      },
+      {
+        "name": "Akbolto Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akbronco Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akjagara Prime Barrel",
+        "count": 1
+      },
+      {
+        "name": "Akjagara Prime Link",
+        "count": 1
+      },
+      {
+        "name": "Akjagara Prime Receiver",
+        "count": 1
+      },
+      {
+        "name": "Akmagnus Prime Link",
+        "count": 2
+      },
+      {
+        "name": "Aksomati Prime Barrel",
+        "count": 1
+      },
+      {
+        "name": "Aksomati Prime Receiver",
+        "count": 2
+      },
+      {
+        "name": "Akstiletto Prime Barrel",
+        "count": 1
+      },
+      {
+        "name": "Alternox Prime Barrel",
+        "count": 4
+      }
+    ]
+  },
+  "Bildschirmfoto_20261212_155942.png": {
+    "theme": "Stalker",
+    "items": [
+      {
+        "name": "Gauss Prime Systems",
+        "count": 1
+      },
+      {
+        "name": "Glaive Prime Blade",
+        "count": 1
+      },
+      {
+        "name": "Glaive Prime Disc",
+        "count": 2
+      },
+      {
+        "name": "Grendel Prime Chassis",
+        "count": 2
+      },
+      {
+        "name": "Grendel Prime Neuroptics",
+        "count": 1
+      },
+      {
+        "name": "Guandao Prime Blade",
+        "count": 2
+      },
+      {
+        "name": "Guandao Prime Handle",
+        "count": 1
+      },
+      {
+        "name": "Gunsen Prime Blade",
+        "count": 1
+      },
+      {
+        "name": "Gunsen Prime Handle",
+        "count": 1
+      },
+      {
+        "name": "Gyre Prime Chassis",
+        "count": 1
+      },
+      {
+        "name": "Gyre Prime Systems",
+        "count": 1
+      },
+      {
+        "name": "Harrow Prime Chassis",
+        "count": 1
+      },
+      {
+        "name": "Helios Prime Systems",
+        "count": 1
+      },
+      {
+        "name": "Hikou Prime Pouch",
+        "count": 2
+      },
+      {
+        "name": "Hildryn Prime Chassis",
+        "count": 2
+      },
+      {
+        "name": "Hildryn Prime Neuroptics",
+        "count": 1
+      },
+      {
+        "name": "Hildryn Prime Systems",
+        "count": 2
+      },
+      {
+        "name": "Hystrix Prime Barrel",
+        "count": 1
+      }
+    ]
+  }
+}

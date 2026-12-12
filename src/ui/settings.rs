@@ -20,6 +20,7 @@ pub struct SettingsState {
     pub game_log_file_path: String,
     pub window_name: String,
     pub hotkey: String,
+    pub snapit_hotkey: String,
     pub capture_delay_ms: u64,
     pub prices_file_path: String,
     pub items_file_path: String,
@@ -40,6 +41,7 @@ impl SettingsState {
                 .unwrap_or_default(),
             window_name: config.window_name.clone(),
             hotkey: config.hotkey.clone(),
+            snapit_hotkey: config.snapit_hotkey.clone(),
             capture_delay_ms: config.capture_delay_ms,
             prices_file_path: config
                 .prices_file_path
@@ -68,6 +70,7 @@ impl SettingsState {
             game_log_file_path: Self::parse_optional_path(&self.game_log_file_path),
             window_name: self.window_name.trim().to_string(),
             hotkey: self.hotkey.trim().to_string(),
+            snapit_hotkey: self.snapit_hotkey.trim().to_string(),
             capture_delay_ms: self.capture_delay_ms,
             prices_file_path: Self::parse_optional_path(&self.prices_file_path),
             items_file_path: Self::parse_optional_path(&self.items_file_path),
@@ -146,6 +149,9 @@ impl SettingsApp {
 
         ui.label("Hotkey");
         ui.text_edit_singleline(&mut self.state.hotkey);
+
+        ui.label("Snap-it hotkey (inventory screen)");
+        ui.text_edit_singleline(&mut self.state.snapit_hotkey);
 
         ui.label("Capture delay (ms)");
         ui.add(egui::DragValue::new(&mut self.state.capture_delay_ms).speed(50));
@@ -360,6 +366,7 @@ mod tests {
             game_log_file_path: Some(PathBuf::from("/tmp/EE.log")),
             window_name: "WarframeTest".to_string(),
             hotkey: "F9".to_string(),
+            snapit_hotkey: "shift+F9".to_string(),
             capture_delay_ms: 2500,
             prices_file_path: Some(PathBuf::from("/tmp/prices.json")),
             items_file_path: Some(PathBuf::from("/tmp/items.json")),
@@ -376,6 +383,7 @@ mod tests {
         assert_eq!(rebuilt.game_log_file_path, config.game_log_file_path);
         assert_eq!(rebuilt.window_name, config.window_name);
         assert_eq!(rebuilt.hotkey, config.hotkey);
+        assert_eq!(rebuilt.snapit_hotkey, config.snapit_hotkey);
         assert_eq!(rebuilt.capture_delay_ms, config.capture_delay_ms);
         assert_eq!(rebuilt.prices_file_path, config.prices_file_path);
         assert_eq!(rebuilt.items_file_path, config.items_file_path);
@@ -404,6 +412,7 @@ mod tests {
             game_log_file_path: Some(PathBuf::from("/tmp/EE.log")),
             window_name: "WarframeTest".to_string(),
             hotkey: "F10".to_string(),
+            snapit_hotkey: "shift+F10".to_string(),
             capture_delay_ms: 1750,
             prices_file_path: None,
             items_file_path: None,

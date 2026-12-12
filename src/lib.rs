@@ -6,6 +6,7 @@ pub mod error;
 pub mod inventory;
 pub mod models;
 pub mod ocr;
+pub mod snapit;
 pub mod statistics;
 pub mod theme;
 pub mod ui;

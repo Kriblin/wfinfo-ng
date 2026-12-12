@@ -45,6 +45,11 @@ name = "theme_tune"
 path = "src/bin/theme_tune.rs"
 test = false
 
+[[bin]]
+name = "snapit"
+path = "src/bin/snapit.rs"
+test = false
+
 [features]
 default = ["static-tesseract"]
 # Download and statically link Leptonica/Tesseract at build time (self-contained binary).

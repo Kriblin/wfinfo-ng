@@ -144,6 +144,42 @@ mod test {
     }
 
     #[test]
+    fn finds_parts_as_shown_in_the_inventory() {
+        let db = Database::load_test_data().expect("Failed to load database");
+        let name = |needle: &str| db.find_part(needle).map(|(_, part)| part.name.clone());
+
+        assert_eq!(
+            name("SagekPrimeBarrelBlueprint").as_deref(),
+            Some("Sagek Prime Barrel")
+        );
+        assert_eq!(
+            name("SagekPrimeBlueprint").as_deref(),
+            Some("Sagek Prime Blueprint")
+        );
+        assert_eq!(
+            name("GalariakPrlmeHandleBluepnnt").as_deref(),
+            Some("Galariak Prime Handle")
+        );
+        assert_eq!(
+            name("CobraCranePrimeBlade").as_deref(),
+            Some("Cobra & Crane Prime Blade")
+        );
+        assert_eq!(
+            name("kSagekPrimeBlueprint").as_deref(),
+            Some("Sagek Prime Blueprint")
+        );
+        assert_eq!(name("AkboltoLink").as_deref(), Some("Akbolto Prime Link"));
+        assert_eq!(name("AyatanAmberStarBlueprint"), None);
+        // Only the common ending matches.
+        assert_eq!(name("AlentisPrimeHandle"), None);
+        // Built weapons are not their parts.
+        assert_eq!(name("AcceltraPrime"), None);
+        assert_eq!(name("BoltorPrime"), None);
+        assert_eq!(name("CorpusShipHangarScene"), None);
+        assert_eq!(name(""), None);
+    }
+
+    #[test]
     pub fn can_find_fuzzy_items() {
         let db = Database::load_test_data().expect("Failed to load database");
 

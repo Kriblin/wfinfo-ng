@@ -13,6 +13,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland).
 - **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
+- **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles; they line up only under X11/XWayland, because Wayland ignores window positions.
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
 ## Install
@@ -94,6 +95,7 @@ wfinfo
 
 ### Controls
 - **F12**: Manually trigger screen capture and reward detection.
+- **Shift+F12**: Snap-it on the inventory screen.
 
 ### Configuration
 
@@ -104,6 +106,7 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 | `game_log_file_path` | `-g`, `--game-log-file-path` | Path to Warframe's `EE.log` | Auto-detected |
 | `window_name` | `-w`, `--window-name` | Title of the Warframe window | `Warframe` |
 | `hotkey` | `--hotkey` | Hotkey for manual detection | `F12` |
+| `snapit_hotkey` | `--snapit-hotkey` | Hotkey for Snap-it on the inventory screen | `shift+F12` |
 | `capture_delay_ms` | `--capture-delay-ms` | Delay (ms) after event before capturing | `1500` |
 | `prices_file_path` | N/A | Optional custom path for WarframeStat.us price data | App cache |
 | `items_file_path` | N/A | Optional custom path for WarframeStat.us filtered item data | App cache |
@@ -123,6 +126,7 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 - `src/database/`: Database loading and fuzzy item searching logic.
 - `src/ui/`: Egui-based main window, settings UI and the transparent overlay HUD.
 - `src/theme/`: Detection logic for different Warframe UI color themes.
+- `src/snapit/`: Snap-it: reading item names and counts from the inventory screen.
 - `update.sh` / `update.bat`: Optional helper scripts for downloading Tesseract OCR language data.
 
 ## Utility Binaries
@@ -133,6 +137,7 @@ The project includes several specialized tools:
 - `wfinfo-relics`: CLI tool to calculate and display potential relic values.
 - `theme_tune`: Debugging tool for tuning UI theme detection and color ranges (not packaged).
 - `image`: Tool to batch process images for OCR verification and labeling (not packaged).
+- `snapit`: Runs Snap-it on inventory screenshots; `--write-labels` writes the results to `labels.json` next to the images, to be checked and used as test data (not packaged).
 
 ## Testing
 
@@ -141,7 +146,7 @@ Run the test suite using Cargo:
 cargo test
 ```
 - **Unit Tests**: Found within individual module files.
-- **Integration Tests**: OCR verification using images in `test-images/`.
+- **Integration Tests**: OCR verification using images in `test-images/` (reward screens) and `test-images/snapit/` (inventory screens for Snap-it).
 
 The test images are stored with [Git LFS](https://git-lfs.com/). Fetch them before running the OCR tests:
 ```bash

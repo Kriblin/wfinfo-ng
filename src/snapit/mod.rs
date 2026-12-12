@@ -1,0 +1,230 @@
+//! Snap-it: values for the items on the inventory screen.
+//!
+//! The idea comes from WFinfo: one screenshot of the inventory, and every prime part on it gets
+//! its value. The screenshot is filtered to the item name color, read with Tesseract word by
+//! word, grouped into tile names, and matched against the prime parts of the database.
+
+pub mod layout;
+pub mod ocr;
+
+use image::DynamicImage;
+use log::debug;
+
+use crate::{
+    database::Database,
+    error::Result,
+    error::ThemeError,
+    ocr::{Word, normalize_string},
+    theme::Theme,
+};
+
+use layout::{Rect, count_area, find_count, find_names};
+
+/// A prime part recognized on the inventory screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapItem {
+    /// Canonical part name, e.g. "Sagek Prime Barrel".
+    pub item_name: String,
+    /// Set the part belongs to, e.g. "Sagek Prime Set".
+    pub set_name: String,
+    /// Number of this part shown on the tile.
+    pub count: u32,
+    /// Where the name is, in screenshot pixels.
+    pub rect: Rect,
+    pub platinum: f32,
+    pub ducats: usize,
+}
+
+/// Everything recognized on one inventory screenshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapResult {
+    pub items: Vec<SnapItem>,
+    /// UI theme the screenshot was read with.
+    pub theme: Theme,
+    /// Size of the screenshot in pixels.
+    pub image_width: u32,
+    pub image_height: u32,
+}
+
+/// Whether a tile name ends with a rank such as "[30]". Brackets alone are no evidence: OCR
+/// often reads them from item art.
+fn has_rank(text: &str) -> bool {
+    text.split('[')
+        .skip(1)
+        .any(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Removes ranks such as "[30]" from tile names.
+fn strip_brackets(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            _ if depth == 0 => result.push(c),
+            _ => {}
+        }
+    }
+    result
+}
+
+/// Matches tile names against the database and reads the count of each part.
+///
+/// `read_count` reads the count area of a tile on its own; it is used when the count was not
+/// among the words of the whole screen.
+pub fn recognize_items(
+    words: &[Word],
+    image_height: u32,
+    database: &Database,
+    mut read_count: impl FnMut(Rect) -> Option<u32>,
+) -> Vec<SnapItem> {
+    let mut items: Vec<SnapItem> = Vec::new();
+    for name in find_names(words, image_height) {
+        // Built items show their rank ("Ash Prime [30]"); parts never do.
+        if has_rank(&name.text) {
+            debug!("Snap-it: skipping built item {:?}", name.text);
+            continue;
+        }
+        let needle = normalize_string(&strip_brackets(&name.text));
+        let Some((set, part)) = database.find_part(&needle) else {
+            debug!("Snap-it: no part for {:?}", name.text);
+            continue;
+        };
+        debug!("Snap-it: {:?} -> {}", name.text, part.name);
+        items.push(SnapItem {
+            item_name: part.name.clone(),
+            set_name: set.name.clone(),
+            count: find_count(words, &name, image_height)
+                .or_else(|| read_count(count_area(&name, image_height)))
+                .unwrap_or(1),
+            rect: name.rect,
+            platinum: part.platinum,
+            ducats: part.ducats,
+        });
+    }
+    items.sort_by_key(|item| (item.rect.top, item.rect.left));
+    items
+}
+
+/// Runs Snap-it on an inventory screenshot. The theme is detected from the screen header.
+pub fn snap(image: &DynamicImage, database: &Database) -> Result<SnapResult> {
+    let theme = ocr::detect_inventory_theme(image).ok_or_else(|| {
+        ThemeError::DetectionError("No theme colored text on the inventory screen".to_string())
+    })?;
+    snap_with_theme(image, theme, database)
+}
+
+/// Runs Snap-it on an inventory screenshot with a known theme.
+pub fn snap_with_theme(
+    image: &DynamicImage,
+    theme: Theme,
+    database: &Database,
+) -> Result<SnapResult> {
+    let words = ocr::read_words(image, &theme)?;
+    debug!("Snap-it: {} words with theme {theme:?}", words.len());
+    let read_count = |area: Rect| match ocr::read_count(image, &theme, area) {
+        Ok(count) => count,
+        Err(err) => {
+            debug!("Snap-it: failed to read count at {area:?}: {err}");
+            None
+        }
+    };
+    Ok(SnapResult {
+        items: recognize_items(&words, image.height(), database, read_count),
+        theme,
+        image_width: image.width(),
+        image_height: image.height(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_ranks() {
+        assert!(has_rank("Ash Prime [30]"));
+        assert!(has_rank("Dethcube Prime [30"));
+        assert!(!has_rank("Akarius P\\I'il;’](} Link"));
+        assert!(!has_rank("Akjagal Pr‘i]m Link"));
+    }
+
+    #[test]
+    fn strips_ranks() {
+        assert_eq!(strip_brackets("Ash Prime [30]"), "Ash Prime ");
+        assert_eq!(strip_brackets("Dethcube Prime [30"), "Dethcube Prime ");
+        assert_eq!(
+            strip_brackets("Sagek Prime Blueprint"),
+            "Sagek Prime Blueprint"
+        );
+    }
+
+    /// Runs Snap-it on every screenshot in `test-images/snapit/` and compares the result with
+    /// the checked `labels.json`. Skipped while there are no labels.
+    #[test]
+    fn snapit_images_match_labels() {
+        use std::collections::BTreeMap;
+
+        use crate::capture::labels::{LABELS_FILE_NAME, SNAPIT_TEST_IMAGES_DIR, SnapLabel};
+        use indexmap::IndexMap;
+
+        let dir = std::path::Path::new(SNAPIT_TEST_IMAGES_DIR);
+        let Ok(content) = std::fs::read_to_string(dir.join(LABELS_FILE_NAME)) else {
+            eprintln!("Skipping: no {SNAPIT_TEST_IMAGES_DIR}/{LABELS_FILE_NAME}");
+            return;
+        };
+        let labels: IndexMap<String, SnapLabel> =
+            serde_json::from_str(&content).expect("labels.json should be in the Snap-it format");
+        let db = Database::load_test_data().expect("Failed to load database");
+
+        let (mut expected_total, mut found_correct, mut found_wrong) = (0, 0, 0);
+        for (file_name, label) in labels {
+            let path = dir.join(&file_name);
+            let bytes = std::fs::read(&path).expect("labelled image should exist");
+            assert!(
+                !bytes.starts_with(b"version https://git-lfs"),
+                "{} is a Git LFS pointer. Run `git lfs pull`.",
+                path.display()
+            );
+            let image = image::load_from_memory(&bytes).expect("image should decode");
+            let result = snap(&image, &db).expect("Snap-it should run");
+            assert_eq!(result.theme, label.theme, "{file_name}: theme");
+
+            let mut expected: BTreeMap<(String, u32), usize> = BTreeMap::new();
+            for item in &label.items {
+                *expected.entry((item.name.clone(), item.count)).or_default() += 1;
+            }
+            expected_total += label.items.len();
+            for item in &result.items {
+                let key = (item.item_name.clone(), item.count);
+                match expected.get_mut(&key).filter(|left| **left > 0) {
+                    Some(left) => {
+                        *left -= 1;
+                        found_correct += 1;
+                    }
+                    None => {
+                        eprintln!("{file_name}: unexpected {key:?}");
+                        found_wrong += 1;
+                    }
+                }
+            }
+            for ((name, count), left) in expected {
+                if left > 0 {
+                    eprintln!("{file_name}: missed {left} x ({name}, {count})");
+                }
+            }
+        }
+
+        // Every labelled part found, and at most one wrong result per ten expected parts.
+        let recall = found_correct as f32 / expected_total.max(1) as f32;
+        assert!(
+            recall >= 0.9,
+            "found {found_correct} of {expected_total} parts"
+        );
+        assert!(
+            found_wrong * 10 <= expected_total.max(1),
+            "{found_wrong} wrong results for {expected_total} parts"
+        );
+    }
+}

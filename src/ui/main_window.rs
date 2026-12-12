@@ -4,7 +4,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use eframe::egui;
@@ -19,6 +19,7 @@ use crate::{
         inventory::InventoryApp,
         overlay::{OverlayState, Reward, draw_overlay, draw_reward_list, refresh_ownership},
         settings::SettingsApp,
+        snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
         state::{
             DetectionState, InventoryState, LastCaptureState, MainUiState, WindowCaptureState,
             WindowTitleState,
@@ -45,8 +46,16 @@ pub struct MainApp {
     ownership_revision: u64,
     inventory_open: Arc<AtomicBool>,
     inventory_app: Arc<Mutex<InventoryApp>>,
+    snapit_receiver: Option<mpsc::Receiver<SnapCapture>>,
+    snapit_open: Arc<AtomicBool>,
+    snapit_app: Arc<Mutex<SnapItApp>>,
+    /// When the tile labels of the last Snap-it were shown, while they are visible.
+    snapit_overlay_since: Option<Instant>,
     last_window_check: std::time::Instant,
 }
+
+/// How long the Snap-it labels stay over the inventory tiles.
+const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl MainApp {
     pub fn new(
@@ -81,11 +90,41 @@ impl MainApp {
                 inventory.clone(),
             ))),
             ownership_revision: inventory.revision(),
+            snapit_receiver: None,
+            snapit_open: Arc::new(AtomicBool::new(false)),
+            snapit_app: Arc::new(Mutex::new(SnapItApp::new(
+                database.clone(),
+                inventory.clone(),
+            ))),
+            snapit_overlay_since: None,
             database,
             inventory,
             inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
         }
+    }
+
+    /// Receives Snap-it results from the capture thread.
+    pub fn with_snapit_receiver(mut self, receiver: mpsc::Receiver<SnapCapture>) -> Self {
+        self.snapit_receiver = Some(receiver);
+        self
+    }
+
+    /// Shows a new Snap-it result in its window and over the inventory tiles.
+    fn receive_snapit(&mut self, ctx: &egui::Context) {
+        let Some(capture) = self
+            .snapit_receiver
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
+        else {
+            return;
+        };
+        if let Ok(mut app) = self.snapit_app.lock() {
+            app.set_capture(capture);
+        }
+        self.snapit_open.store(true, Ordering::SeqCst);
+        self.snapit_overlay_since = Some(Instant::now());
+        ctx.request_repaint();
     }
 
     /// Recomputes reward ownership if the inventory changed since it was last computed.
@@ -122,6 +161,16 @@ impl eframe::App for MainApp {
         }
 
         self.sync_ownership();
+        self.receive_snapit(ctx);
+
+        if let Some(since) = self.snapit_overlay_since {
+            if since.elapsed() >= SNAPIT_OVERLAY_TIMEOUT {
+                self.snapit_overlay_since = None;
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(SNAPIT_OVERLAY_TIMEOUT - since.elapsed());
+            }
+        }
 
         let did_update = if let Ok((mut rewards, _, _)) = self.reward_receiver.try_recv() {
             refresh_ownership(&mut rewards, &self.database, &self.inventory);
@@ -171,6 +220,13 @@ impl eframe::App for MainApp {
                     }
                     if ui.button("Inventory").clicked() {
                         self.inventory_open.store(true, Ordering::SeqCst);
+                    }
+                    if ui
+                        .button("Snap-it")
+                        .on_hover_text("Results of the last inventory scan")
+                        .clicked()
+                    {
+                        self.snapit_open.store(true, Ordering::SeqCst);
                     }
                 });
             });
@@ -306,6 +362,73 @@ impl eframe::App for MainApp {
                                 }
                             }
                         });
+                    },
+                );
+            }
+
+            if self.snapit_open.load(Ordering::SeqCst) {
+                let snapit_open = self.snapit_open.clone();
+                let snapit_app = self.snapit_app.clone();
+                let snapit_builder = egui::ViewportBuilder::default()
+                    .with_title("WFinfo-ng Snap-it")
+                    .with_inner_size([760.0, 520.0]);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-snapit"),
+                    snapit_builder,
+                    move |viewport_ui, _class| {
+                        if viewport_ui
+                            .ctx()
+                            .input(|input| input.viewport().close_requested())
+                        {
+                            snapit_open.store(false, Ordering::SeqCst);
+                            viewport_ui.ctx().request_repaint();
+                            return;
+                        }
+
+                        egui::CentralPanel::default().show(viewport_ui, |ui| {
+                            match snapit_app.lock() {
+                                Ok(mut snapit_app) => snapit_app.ui(ui),
+                                Err(_) => {
+                                    ui.colored_label(
+                                        egui::Color32::RED,
+                                        "Snap-it UI state is unavailable",
+                                    );
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+
+            if self.overlay_enabled
+                && self.snapit_overlay_since.is_some()
+                && let Ok(snapit_app) = self.snapit_app.lock()
+                && let Some(capture) = snapit_app.capture()
+                && !capture.result.items.is_empty()
+            {
+                let labels = self
+                    .inventory
+                    .read(|inventory| tile_labels(capture, inventory, &self.database));
+                let (position, size) = overlay_bounds(capture);
+                // Wayland ignores window positions, so the labels only line up with the tiles
+                // under X11/XWayland.
+                let labels_builder = egui::ViewportBuilder::default()
+                    .with_title("WFinfo-ng Snap-it Labels")
+                    .with_position(position)
+                    .with_inner_size(size)
+                    .with_always_on_top()
+                    .with_decorations(false)
+                    .with_transparent(true)
+                    .with_mouse_passthrough(true);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-snapit-overlay"),
+                    labels_builder,
+                    move |viewport_ui, _class| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(viewport_ui, |ui| draw_tile_labels(ui, &labels));
                     },
                 );
             }

@@ -1,8 +1,8 @@
 use std::{env, path::Path, sync::Mutex};
 
-use image::DynamicImage;
+use image::{DynamicImage, GrayImage};
 use log::debug;
-use xberg_tesseract::TesseractAPI as Tesseract;
+use xberg_tesseract::{TessPageSegMode, TesseractAPI as Tesseract};
 
 use crate::error::{OcrError, Result};
 
@@ -93,6 +93,106 @@ pub fn image_to_string(ocr: &Tesseract, image: &DynamicImage) -> Result<String> 
         .map_err(|e| OcrError::ProcessingError(format!("Failed to get text: {}", e)).into())
 }
 
+/// Resolution reported to Tesseract for screenshots.
+const SCREENSHOT_PPI: i32 = 300;
+
+/// A word found by OCR, with its bounding box in image pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub text: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    /// Tesseract confidence, 0–100.
+    pub confidence: f32,
+}
+
+impl Word {
+    pub fn right(&self) -> i32 {
+        self.left + self.width
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.top + self.height
+    }
+}
+
+/// Recognizes scattered words in a grayscale image and returns them with their positions.
+///
+/// Uses sparse-text segmentation, which suits labels spread over a screen. The previous
+/// segmentation mode is restored afterwards because the Tesseract instance is shared.
+pub fn image_to_words(ocr: &Tesseract, image: &GrayImage) -> Result<Vec<Word>> {
+    image_to_words_with_mode(ocr, image, TessPageSegMode::PSM_SPARSE_TEXT)
+}
+
+/// Recognizes one line of text, such as a number cut out of a screenshot.
+pub fn line_to_words(ocr: &Tesseract, image: &GrayImage) -> Result<Vec<Word>> {
+    image_to_words_with_mode(ocr, image, TessPageSegMode::PSM_SINGLE_LINE)
+}
+
+fn image_to_words_with_mode(
+    ocr: &Tesseract,
+    image: &GrayImage,
+    mode: TessPageSegMode,
+) -> Result<Vec<Word>> {
+    let previous_mode = ocr
+        .get_page_seg_mode()
+        .map_err(|e| OcrError::ProcessingError(format!("Failed to read segmentation mode: {e}")))?;
+    ocr.set_page_seg_mode(mode)
+        .map_err(|e| OcrError::ProcessingError(format!("Failed to set segmentation mode: {e}")))?;
+
+    let result = (|| {
+        ocr.set_image(
+            image.as_raw(),
+            image.width() as i32,
+            image.height() as i32,
+            1,
+            image.width() as i32,
+        )
+        .map_err(|e| OcrError::ProcessingError(format!("Failed to set image: {e}")))?;
+        // Screenshots carry no resolution; without one Tesseract guesses and logs a warning.
+        // The value only applies to this image.
+        ocr.set_source_resolution(SCREENSHOT_PPI)
+            .map_err(|e| OcrError::ProcessingError(format!("Failed to set resolution: {e}")))?;
+        let tsv = ocr
+            .get_tsv_text(0)
+            .map_err(|e| OcrError::ProcessingError(format!("Failed to get TSV text: {e}")))?;
+        Ok(parse_tsv_words(&tsv))
+    })();
+
+    if let Err(e) = ocr.set_page_seg_mode(previous_mode) {
+        debug!("Failed to restore segmentation mode: {e}");
+    }
+    result
+}
+
+/// Parses Tesseract TSV output and returns the word-level entries (level 5) that contain text.
+///
+/// Columns: level, page, block, paragraph, line, word, left, top, width, height, confidence, text.
+pub fn parse_tsv_words(tsv: &str) -> Vec<Word> {
+    tsv.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.splitn(12, '\t').collect();
+            if fields.len() < 12 || fields[0] != "5" {
+                return None;
+            }
+            let text = fields[11].trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(Word {
+                text: text.to_string(),
+                left: fields[6].parse().ok()?,
+                top: fields[7].parse().ok()?,
+                width: fields[8].parse().ok()?,
+                height: fields[9].parse().ok()?,
+                confidence: fields[10].parse().ok()?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use image::RgbImage;
@@ -104,5 +204,50 @@ mod tests {
         let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 32, image::Rgb([255; 3])));
         let text = with_ocr(|ocr| image_to_string(ocr, &image)).expect("OCR should work");
         assert!(text.trim().is_empty(), "unexpected text: {text:?}");
+    }
+
+    #[test]
+    fn parses_word_rows_from_tsv() {
+        let tsv = "1\t1\t0\t0\t0\t0\t0\t0\t1920\t1080\t-1\t\n\
+                   4\t1\t1\t1\t1\t0\t100\t360\t140\t24\t-1\t\n\
+                   5\t1\t1\t1\t1\t1\t100\t360\t60\t24\t91.5\tBronco\n\
+                   5\t1\t1\t1\t1\t2\t166\t360\t50\t24\t88\tPrime\n\
+                   5\t1\t1\t1\t1\t3\t220\t360\t10\t24\t20\t \n";
+        let words = parse_tsv_words(tsv);
+        assert_eq!(
+            words,
+            [
+                Word {
+                    text: "Bronco".into(),
+                    left: 100,
+                    top: 360,
+                    width: 60,
+                    height: 24,
+                    confidence: 91.5
+                },
+                Word {
+                    text: "Prime".into(),
+                    left: 166,
+                    top: 360,
+                    width: 50,
+                    height: 24,
+                    confidence: 88.0
+                },
+            ]
+        );
+        assert_eq!(words[0].right(), 160);
+        assert_eq!(words[0].bottom(), 384);
+    }
+
+    #[test]
+    fn image_to_words_restores_segmentation_mode() {
+        let image = GrayImage::from_pixel(64, 32, image::Luma([255]));
+        with_ocr(|ocr| {
+            let before = ocr.get_page_seg_mode().unwrap();
+            image_to_words(ocr, &image)?;
+            assert_eq!(ocr.get_page_seg_mode().unwrap() as i32, before as i32);
+            Ok(())
+        })
+        .expect("OCR should work");
     }
 }

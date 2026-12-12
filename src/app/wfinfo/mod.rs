@@ -33,16 +33,18 @@ fn should_retry(
 
 use crate::{
     capture::{
-        labels::save_screenshot_and_label,
-        source::{capture_image, find_window_by_title},
+        labels::{save_screenshot_and_label, save_snapit_screenshot},
+        source::{capture_image, capture_image_with_origin, find_window_by_title},
     },
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
     inventory::{Inventory, inventory_path},
     ocr::{init_ocr, normalize_string, reward_image_to_reward_names, shutdown_ocr},
+    snapit::snap,
     ui::{
         main_window::MainApp,
         overlay::Reward,
+        snapit::SnapCapture,
         state::{DetectionState, InventoryState, WindowCaptureState, WindowTitleState},
     },
 };
@@ -162,7 +164,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         warn!("No game log file path specified, automatic detection disabled");
     }
 
-    hotkey_watcher(config.hotkey.parse()?, event_sender);
+    hotkey_watcher(
+        vec![
+            (config.hotkey.parse()?, CaptureTrigger::Manual),
+            (config.snapit_hotkey.parse()?, CaptureTrigger::SnapIt),
+        ],
+        event_sender,
+    );
+    let (snapit_sender, snapit_receiver) = mpsc::channel::<SnapCapture>();
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
@@ -187,6 +196,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 while let Ok(trigger) = event_receiver.recv() {
                     detection_state_thread.set_running(true);
                     ctx.request_repaint();
+
+                    if trigger == CaptureTrigger::SnapIt {
+                        run_snapit(
+                            &config_thread,
+                            &window_title_thread.get(),
+                            &window_capture_thread,
+                            &db_thread,
+                            &snapit_sender,
+                        );
+                        detection_state_thread.set_running(false);
+                        ctx.request_repaint();
+                        continue;
+                    }
 
                     let mut retries_done = 0;
                     loop {
@@ -255,7 +277,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 config_clone.capture_mode.clone(),
                 db,
                 inventory,
-            )))
+            )
+            .with_snapit_receiver(snapit_receiver)))
         }),
     )
     .map_err(|e| Box::new(e) as Box<dyn Error>)?;
@@ -263,6 +286,47 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Clean up OCR resources
     shutdown_ocr();
     Ok(())
+}
+
+/// Captures the inventory screen, runs Snap-it and sends the result to the UI.
+fn run_snapit(
+    config: &Config,
+    window_title: &str,
+    window_capture: &WindowCaptureState,
+    database: &Database,
+    sender: &mpsc::Sender<SnapCapture>,
+) {
+    info!("Snap-it: capturing");
+    let (image, origin) =
+        match capture_image_with_origin(&config.capture_mode, window_title, window_capture) {
+            Ok(capture) => capture,
+            Err(err) => {
+                error!("{err}");
+                return;
+            }
+        };
+    let result = match snap(&image, database) {
+        Ok(result) => result,
+        Err(err) => {
+            error!("Snap-it failed: {err}");
+            return;
+        }
+    };
+    info!("Snap-it: {} parts recognized", result.items.len());
+    for item in &result.items {
+        info!(
+            "\t{} x{}\t{}p\t{}d",
+            item.item_name, item.count, item.platinum, item.ducats
+        );
+    }
+    if config.save_screenshots
+        && let Err(err) = save_snapit_screenshot(&image, &result)
+    {
+        error!("Failed to save Snap-it screenshot: {err}");
+    }
+    if let Err(err) = sender.send(SnapCapture { result, origin }) {
+        error!("Failed to send Snap-it result to UI: {err}");
+    }
 }
 
 /// Loads the inventory. If it cannot be read, the app keeps running with an inventory that
