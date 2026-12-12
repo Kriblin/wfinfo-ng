@@ -4,14 +4,12 @@ on:
   pull_request:
 env:
   CARGO_TERM_COLOR: always
-  # Run JavaScript actions (checkout, rust-cache) on Node 24 instead of the deprecated Node 20.
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
   check:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           lfs: true
       - uses: ./.github/actions/dependencies
@@ -24,7 +22,7 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check
         run: |
           cargo fmt --check
@@ -33,7 +31,7 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           lfs: true
       - uses: ./.github/actions/dependencies
