@@ -11,6 +11,33 @@ mod cli;
 
 pub use cli::{Args, Command};
 
+/// Name of the directories this app keeps its files in, under the user's config, data and
+/// cache directories.
+pub const APP_DIR_NAME: &str = "wfinfo-rs";
+
+/// Name of those directories before the project was renamed from wfinfo-ng (up to 0.4).
+const LEGACY_APP_DIR_NAME: &str = "wfinfo-ng";
+
+/// This app's directory under `base`, such as `~/.config/wfinfo-rs`.
+///
+/// When only the directory of the old name exists, it is renamed first, so that the config,
+/// inventory and cache carry over from wfinfo-ng.
+pub fn app_dir(base: &Path) -> PathBuf {
+    let dir = base.join(APP_DIR_NAME);
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    if !dir.exists() && legacy.is_dir() {
+        match fs::rename(&legacy, &dir) {
+            Ok(()) => info!("Moved {} to {}", legacy.display(), dir.display()),
+            Err(err) => warn!(
+                "Failed to move {} to {}: {err}",
+                legacy.display(),
+                dir.display()
+            ),
+        }
+    }
+    dir
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum CaptureMode {
     #[default]
@@ -18,7 +45,7 @@ pub enum CaptureMode {
     Monitor,
 }
 
-/// Configuration for WFinfo-ng
+/// Configuration for WFinfo-rs
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Path to the `EE.log` file located in the game installation directory
@@ -151,9 +178,10 @@ impl Config {
 
     /// Get the default config file path
     pub fn get_config_file_path() -> Result<PathBuf> {
-        let config_dir = dirs::config_dir()
-            .ok_or_else(|| anyhow::anyhow!("Could not determine config directory"))?
-            .join("wfinfo-ng");
+        let config_dir = app_dir(
+            &dirs::config_dir()
+                .ok_or_else(|| anyhow::anyhow!("Could not determine config directory"))?,
+        );
 
         Ok(config_dir.join("config.toml"))
     }
@@ -272,5 +300,42 @@ mod tests {
             .join("\n");
         let config: Config = toml::from_str(&old).expect("old config should load");
         assert_eq!(config.snapit_hotkey, "shift+F12");
+    }
+
+    fn temp_base(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "wfinfo-rs-config-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn app_dir_moves_the_legacy_directory() {
+        let base = temp_base("legacy");
+        fs::create_dir(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+        fs::write(base.join(LEGACY_APP_DIR_NAME).join("config.toml"), "x").unwrap();
+
+        let dir = app_dir(&base);
+
+        assert_eq!(dir, base.join(APP_DIR_NAME));
+        assert_eq!(fs::read_to_string(dir.join("config.toml")).unwrap(), "x");
+        assert!(!base.join(LEGACY_APP_DIR_NAME).exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn app_dir_keeps_an_existing_directory() {
+        let base = temp_base("existing");
+        fs::create_dir(base.join(APP_DIR_NAME)).unwrap();
+        fs::create_dir(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+
+        let dir = app_dir(&base);
+
+        assert_eq!(dir, base.join(APP_DIR_NAME));
+        assert!(base.join(LEGACY_APP_DIR_NAME).exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 }

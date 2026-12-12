@@ -337,7 +337,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "wfinfo-triggers-test-{}-{}",
+            "wfinfo-rs-triggers-test-{}-{}",
             std::process::id(),
             nanos
         ));

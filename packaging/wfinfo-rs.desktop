@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=WFinfo-ng
+Name=WFinfo-rs
 GenericName=Warframe Relic Reward Helper
 Comment=Show platinum and ducat values of Warframe relic rewards
-Exec=wfinfo
+Exec=wfinfo-rs
 Icon=applications-games
 Terminal=false
 Categories=Game;Utility;

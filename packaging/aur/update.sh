@@ -12,7 +12,7 @@ if [[ "${1:-}" == "--no-push" ]]; then push=0; shift; fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 pkgs=("$@")
-[[ ${#pkgs[@]} -gt 0 ]] || pkgs=(wfinfo-ng wfinfo-ng-bin)
+[[ ${#pkgs[@]} -gt 0 ]] || pkgs=(wfinfo-rs wfinfo-rs-bin)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

@@ -135,7 +135,7 @@ impl SettingsApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.poll_database_refresh();
 
-        ui.heading("WFinfo-ng Settings");
+        ui.heading("WFinfo-rs Settings");
         if let Some(path) = &self.config_path_hint {
             ui.label(format!("Config file: {path}"));
         }
@@ -352,7 +352,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "wfinfo-settings-test-{}-{}",
+            "wfinfo-rs-settings-test-{}-{}",
             std::process::id(),
             nanos
         ));
