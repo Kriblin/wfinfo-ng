@@ -16,7 +16,7 @@ pub fn run(arguments: Arguments) -> eframe::Result {
     )
 }
 
-/// Arguments of `wfinfo ability-timer`; the help text is on [`crate::config::Command`].
+/// Arguments of `wfinfo-rs ability-timer`; the help text is on [`crate::config::Command`].
 #[derive(clap::Args, Debug, Clone, PartialEq)]
 pub struct Arguments {
     /// Which ability key to look out for

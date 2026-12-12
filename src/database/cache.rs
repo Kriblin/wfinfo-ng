@@ -13,7 +13,7 @@ use reqwest::{
 };
 use serde_json::Value;
 
-use crate::config::Config;
+use crate::config::{Config, app_dir};
 
 pub const PRICES_URL: &str = "https://api.warframestat.us/wfinfo/prices/";
 pub const FILTERED_ITEMS_URL: &str = "https://api.warframestat.us/wfinfo/filtered_items/";
@@ -345,7 +345,7 @@ fn write_etag(destination: &Path, etag: &str) -> Result<()> {
 fn default_database_dir() -> Result<PathBuf> {
     dirs::cache_dir()
         .ok_or_else(|| anyhow!("Could not determine cache directory"))
-        .map(|path| path.join("wfinfo-ng"))
+        .map(|path| app_dir(&path))
 }
 
 pub(crate) fn temp_file_path(destination: &Path) -> PathBuf {
@@ -373,7 +373,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "wfinfo-utils-test-{}-{}",
+            "wfinfo-rs-utils-test-{}-{}",
             std::process::id(),
             nanos
         ));
@@ -399,15 +399,15 @@ mod tests {
     fn default_database_paths_use_app_cache_directory() {
         let config = Config::default();
 
-        let paths = resolve_database_paths_in_dir(&config, Path::new("/default/cache/wfinfo-ng"));
+        let paths = resolve_database_paths_in_dir(&config, Path::new("/default/cache/wfinfo-rs"));
 
         assert_eq!(
             paths.0,
-            PathBuf::from("/default/cache/wfinfo-ng").join(PRICES_FILE_NAME)
+            PathBuf::from("/default/cache/wfinfo-rs").join(PRICES_FILE_NAME)
         );
         assert_eq!(
             paths.1,
-            PathBuf::from("/default/cache/wfinfo-ng").join(FILTERED_ITEMS_FILE_NAME)
+            PathBuf::from("/default/cache/wfinfo-rs").join(FILTERED_ITEMS_FILE_NAME)
         );
     }
 

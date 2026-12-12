@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 
 use crate::app::{ability_timer, relics::RelicType};
 
-/// Command-line arguments for WFinfo-ng
+/// Command-line arguments for WFinfo-rs
 ///
 /// Without a subcommand, the main app starts.
 #[derive(Parser, Debug)]
@@ -51,14 +51,14 @@ pub struct Args {
     pub config_file: Option<PathBuf>,
 }
 
-/// Tools that share the `wfinfo` binary with the main app.
+/// Tools that share the `wfinfo-rs` binary with the main app.
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum Command {
     /// Open the settings window on its own
     Settings,
     /// Show the platinum value of relics
     ///
-    /// Example: `wfinfo relics neo 2` for Neo relics refined with 2 relics.
+    /// Example: `wfinfo-rs relics neo 2` for Neo relics refined with 2 relics.
     Relics {
         /// Relic tier, or `tracedump` for the best use of Void Traces
         #[arg(value_enum)]
@@ -72,7 +72,7 @@ pub enum Command {
     /// When one ability is used too often within a short time, Cephalon Simaris disables it.
     /// This tool lets you know when you can safely use it again.
     ///
-    /// Example for Saryn's 4th: `wfinfo ability-timer 4 10`
+    /// Example for Saryn's 4th: `wfinfo-rs ability-timer 4 10`
     AbilityTimer(ability_timer::Arguments),
 }
 
@@ -83,7 +83,7 @@ mod tests {
     use super::*;
 
     fn parse(arguments: &[&str]) -> Result<Args, clap::Error> {
-        Args::try_parse_from(std::iter::once("wfinfo").chain(arguments.iter().copied()))
+        Args::try_parse_from(std::iter::once("wfinfo-rs").chain(arguments.iter().copied()))
     }
 
     #[test]

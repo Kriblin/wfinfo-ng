@@ -1,8 +1,10 @@
-# WFinfo-ng
+# WFinfo-rs
 
 A Linux-compatible version of the [WFinfo](https://github.com/WFCD/WFinfo/) tool for Warframe, written in Rust. This project is a fork of [knoellle/wfinfo-ng](https://github.com/knoellle/wfinfo-ng).
 
-WFinfo-ng helps you determine the value of relic rewards in real-time by capturing your screen, performing OCR (Optical Character Recognition) to detect item names, and looking up their current platinum and ducat values.
+WFinfo-rs helps you determine the value of relic rewards in real-time by capturing your screen, performing OCR (Optical Character Recognition) to detect item names, and looking up their current platinum and ducat values.
+
+> **Renamed from wfinfo-ng in 0.5.** The command is now `wfinfo-rs`, the AUR packages are `wfinfo-rs` / `wfinfo-rs-bin`, and the environment variables start with `WFINFO_RS_`. On first start, `~/.config/wfinfo-ng`, `~/.local/share/wfinfo-ng` and `~/.cache/wfinfo-ng` are moved to their `wfinfo-rs` names, so your config and inventory carry over.
 
 ## Features
 
@@ -10,7 +12,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **OCR Integration**: Uses Xberg Tesseract to read item names from screenshots.
 - **Value Lookup**: Displays platinum and ducat values for each detected item.
 - **Transparent Overlay**: Real-time overlay showing reward values directly over the game window.
-- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `wfinfo ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the UI runs through XWayland when it is available, because Wayland lets no window stay on top or choose its position; set `WFINFO_BACKEND=wayland` to run it as a native Wayland window instead.
+- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `wfinfo-rs ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the UI runs through XWayland when it is available, because Wayland lets no window stay on top or choose its position; set `WFINFO_RS_BACKEND=wayland` to run it as a native Wayland window instead.
 - **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
 - **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles, in a transparent window that stays on top of the game.
@@ -21,21 +23,21 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 ### Arch Linux (AUR)
 
 ```bash
-yay -S wfinfo-ng       # builds from source, links the system Tesseract
-yay -S wfinfo-ng-bin   # prebuilt binary from the latest release
+yay -S wfinfo-rs       # builds from source, links the system Tesseract
+yay -S wfinfo-rs-bin   # prebuilt binary from the latest release
 ```
 
-Both packages install the `wfinfo` binary (the app and its [tools](#tools)), plus a desktop entry. OCR data comes from `tesseract-data-eng` (`/usr/share/tessdata`).
+Both packages install the `wfinfo-rs` binary (the app and its [tools](#tools)), plus a desktop entry. OCR data comes from `tesseract-data-eng` (`/usr/share/tessdata`).
 
 ### Prebuilt binaries
 
-Every release on [GitLab](https://gitlab.com/kriblin-tools/wfinfo-ng/-/releases) (and the GitHub mirror) has a `wfinfo-ng-<version>-x86_64-linux.tar.gz` with Tesseract statically linked. You still need the English language data: install your distribution's `tesseract-data-eng` / `tesseract-ocr-eng` package or run `update.sh` next to the binaries.
+Every release on [GitLab](https://gitlab.com/kriblin-tools/wfinfo-rs/-/releases) (and the GitHub mirror) has a `wfinfo-rs-<version>-x86_64-linux.tar.gz` with Tesseract statically linked. You still need the English language data: install your distribution's `tesseract-data-eng` / `tesseract-ocr-eng` package or run `update.sh` next to the binaries.
 
 ## Building from Source
 
 ### Prerequisites
 
-To build and run WFinfo-ng, you need the following system dependencies:
+To build and run WFinfo-rs, you need the following system dependencies:
 
 - **Rust**: Edition 2024 (stable recommended). Install via [rustup.rs](https://rustup.rs).
 - **Xberg Tesseract OCR**: Required for OCR processing. Ensure English language data (`tessdata/eng.traineddata`) is installed.
@@ -46,8 +48,8 @@ To build and run WFinfo-ng, you need the following system dependencies:
 
 1.  **Clone the repository**:
     ```bash
-    git clone https://gitlab.com/kriblin-tools/wfinfo-ng.git
-    cd wfinfo-ng
+    git clone https://gitlab.com/kriblin-tools/wfinfo-rs.git
+    cd wfinfo-rs
     ```
 
 2.  **Setup Tesseract data**:
@@ -80,17 +82,17 @@ To build and run WFinfo-ng, you need the following system dependencies:
 
 ### Running the Application
 
-WFinfo-ng needs access to Warframe's `EE.log` file to detect reward screens automatically. On most Linux systems (via Steam/Proton), it is located at:
+WFinfo-rs needs access to Warframe's `EE.log` file to detect reward screens automatically. On most Linux systems (via Steam/Proton), it is located at:
 `~/.local/share/Steam/steamapps/compatdata/230410/pfx/drive_c/users/steamuser/AppData/Local/Warframe/EE.log`
 
-Run `wfinfo` (optionally specifying the log path):
+Run `wfinfo-rs` (optionally specifying the log path):
 ```bash
-wfinfo --game-log-file-path /path/to/EE.log
+wfinfo-rs --game-log-file-path /path/to/EE.log
 ```
 
 If the log file is at the default location, you can simply run:
 ```bash
-wfinfo
+wfinfo-rs
 ```
 
 ### Controls
@@ -99,7 +101,7 @@ wfinfo
 
 ### Configuration
 
-WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.toml`.
+WFinfo-rs uses a TOML configuration file located at `~/.config/wfinfo-rs/config.toml`.
 
 | Option | CLI Argument | Description | Default |
 | :--- | :--- | :--- | :--- |
@@ -110,19 +112,19 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 | `capture_delay_ms` | `--capture-delay-ms` | Delay (ms) after event before capturing | `1500` |
 | `prices_file_path` | N/A | Optional custom path for WarframeStat.us price data | App cache |
 | `items_file_path` | N/A | Optional custom path for WarframeStat.us filtered item data | App cache |
-| `inventory_file_path` | N/A | Optional custom path for the inventory (owned parts, mastered sets) | `~/.local/share/wfinfo-ng/inventory.json` |
+| `inventory_file_path` | N/A | Optional custom path for the inventory (owned parts, mastered sets) | `~/.local/share/wfinfo-rs/inventory.json` |
 | `log_level` | `--log-level` | Logging level (error, warn, info, debug, trace) | `info` |
 | `log_timestamps` | `-l`, `--log-timestamps` | Enable timestamps in logs | `false` |
 
 ### Environment Variables
-- `WFINFO_LOG`: Overrides the logging level (e.g., `WFINFO_LOG=debug`).
-- `WFINFO_STYLE`: Controls terminal output styling (e.g., `WFINFO_STYLE=always`).
-- `WFINFO_BACKEND`: `wayland` runs the UI as a native Wayland window instead of through XWayland (overlays then cannot stay on top or line up with the game).
+- `WFINFO_RS_LOG`: Overrides the logging level (e.g., `WFINFO_RS_LOG=debug`).
+- `WFINFO_RS_STYLE`: Controls terminal output styling (e.g., `WFINFO_RS_STYLE=always`).
+- `WFINFO_RS_BACKEND`: `wayland` runs the UI as a native Wayland window instead of through XWayland (overlays then cannot stay on top or line up with the game).
 
 ## Project Structure
 
 - `src/lib.rs`: Core library defining modules for database, OCR, and models.
-- `src/bin/main.rs`: Main entry point for the `wfinfo` binary (CLI + Overlay).
+- `src/bin/main.rs`: Main entry point for the `wfinfo-rs` binary (CLI + Overlay).
 - `src/ocr/`: Xberg Tesseract OCR integration and image preprocessing.
 - `src/database/`: Database loading and fuzzy item searching logic.
 - `src/ui/`: Egui-based main window, settings UI and the transparent overlay HUD.
@@ -132,10 +134,10 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 
 ## Tools
 
-The tools share the `wfinfo` binary with the app and run as subcommands (`wfinfo help <tool>` shows their options):
-- `wfinfo settings`: Standalone settings window.
-- `wfinfo ability-timer <ability-key> <timeout>`: A small overlay to track ESO ability timeouts, e.g. `wfinfo ability-timer 4 10` for Saryn's 4th.
-- `wfinfo relics <lith|meso|neo|axi|tracedump> [count]`: Calculates and displays relic values, e.g. `wfinfo relics neo 2`.
+The tools share the `wfinfo-rs` binary with the app and run as subcommands (`wfinfo-rs help <tool>` shows their options):
+- `wfinfo-rs settings`: Standalone settings window.
+- `wfinfo-rs ability-timer <ability-key> <timeout>`: A small overlay to track ESO ability timeouts, e.g. `wfinfo-rs ability-timer 4 10` for Saryn's 4th.
+- `wfinfo-rs relics <lith|meso|neo|axi|tracedump> [count]`: Calculates and displays relic values, e.g. `wfinfo-rs relics neo 2`.
 
 Up to 0.3 these were separate binaries (`wfinfo-settings`, `wfinfo-ability-timer`, `wfinfo-relics`). Merging them into one binary avoids shipping the GUI and OCR libraries several times and cuts the installed size by more than half.
 
@@ -165,7 +167,7 @@ git lfs pull
 2. Tag and push: `git tag -a v0.2.0 -m "Release notes…" && git push origin v0.2.0`.
    The tag must match the `Cargo.toml` version. Tags like `v0.3.0-rc1` create pre-releases without touching the AUR.
 3. CI then:
-   - builds `wfinfo-ng-<version>-x86_64-linux.tar.gz`, uploads it to the GitLab package registry and creates the GitLab release (the tag message becomes the description);
+   - builds `wfinfo-rs-<version>-x86_64-linux.tar.gz`, uploads it to the GitLab package registry and creates the GitLab release (the tag message becomes the description);
    - on GitHub (tags pushed or mirrored there), creates a GitHub release with the same tarball;
    - for stable tags, updates `pkgver`/checksums/`.SRCINFO` of the [`packaging/aur`](packaging/aur) PKGBUILDs and pushes them to the AUR (`packaging/aur/update.sh`).
 

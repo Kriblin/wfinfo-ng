@@ -239,7 +239,7 @@ impl eframe::App for MainApp {
 
         egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("WFinfo-ng");
+                ui.heading("WFinfo-rs");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Settings").clicked() {
                         self.ui_state.open_settings();
@@ -327,7 +327,7 @@ impl eframe::App for MainApp {
                 let settings_open = self.settings_open.clone();
                 let settings_app = self.settings_app.clone();
                 let settings_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-ng Settings")
+                    .with_title("WFinfo-rs Settings")
                     .with_inner_size([800.0, 500.0]);
 
                 ui.ctx().show_viewport_deferred(
@@ -362,7 +362,7 @@ impl eframe::App for MainApp {
                 let inventory_open = self.inventory_open.clone();
                 let inventory_app = self.inventory_app.clone();
                 let inventory_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-ng Inventory")
+                    .with_title("WFinfo-rs Inventory")
                     .with_inner_size([720.0, 640.0]);
 
                 ui.ctx().show_viewport_deferred(
@@ -397,7 +397,7 @@ impl eframe::App for MainApp {
                 let snapit_open = self.snapit_open.clone();
                 let snapit_app = self.snapit_app.clone();
                 let snapit_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-ng Snap-it")
+                    .with_title("WFinfo-rs Snap-it")
                     .with_inner_size([760.0, 520.0]);
 
                 ui.ctx().show_viewport_deferred(
@@ -440,7 +440,7 @@ impl eframe::App for MainApp {
                 let (position, size) = overlay_bounds(capture);
                 // Native Wayland ignores window positions and "always on top"; the app runs on
                 // X11/XWayland where it can (see `prefer_x11_backend`) so the labels line up.
-                let labels_builder = overlay_viewport("WFinfo-ng Snap-it Labels")
+                let labels_builder = overlay_viewport("WFinfo-rs Snap-it Labels")
                     .with_position(position)
                     .with_inner_size(size);
 
@@ -457,7 +457,7 @@ impl eframe::App for MainApp {
 
             if self.overlay_enabled && self.overlay_active {
                 let overlay_snapshot = self.overlay_state.clone();
-                let overlay_builder = overlay_viewport("WFinfo-ng Overlay");
+                let overlay_builder = overlay_viewport("WFinfo-rs Overlay");
 
                 ui.ctx().show_viewport_deferred(
                     egui::ViewportId::from_hash_of("wfinfo-overlay"),

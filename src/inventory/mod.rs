@@ -16,7 +16,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::Config,
+    config::{Config, app_dir},
     database::{Database, PrimeSet, cache::temp_file_path},
 };
 
@@ -201,7 +201,7 @@ pub fn inventory_path(config: &Config) -> Result<PathBuf> {
     }
     dirs::data_dir()
         .ok_or_else(|| anyhow!("Could not determine data directory"))
-        .map(|dir| dir.join("wfinfo-ng").join(INVENTORY_FILE_NAME))
+        .map(|dir| app_dir(&dir).join(INVENTORY_FILE_NAME))
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -226,7 +226,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "wfinfo-inventory-test-{}-{}",
+            "wfinfo-rs-inventory-test-{}-{}",
             std::process::id(),
             nanos
         ));

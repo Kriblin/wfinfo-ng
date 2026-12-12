@@ -5,7 +5,7 @@ use crate::ui::settings::SettingsApp;
 pub fn run() -> Result<(), Box<dyn Error>> {
     let options = eframe::NativeOptions::default();
     eframe::run_native(
-        "WFinfo-ng Settings",
+        "WFinfo-rs Settings",
         options,
         Box::new(|_cc| Ok(Box::new(SettingsApp::new()))),
     )

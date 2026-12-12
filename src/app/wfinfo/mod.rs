@@ -92,12 +92,12 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 
     // Set up logging
     let env = Env::default()
-        .filter_or("WFINFO_LOG", &config.log_level)
-        .write_style_or("WFINFO_STYLE", "always");
+        .filter_or("WFINFO_RS_LOG", &config.log_level)
+        .write_style_or("WFINFO_RS_STYLE", "always");
     let mut builder = Builder::new();
     // libwayshot-xcap (Wayland capture in xcap) logs "Ignoring a wl_output with version < 4" as
     // an error for every Wayland global that is not an output, on every capture. It is noise,
-    // so the module is off unless WFINFO_LOG names it (e.g. `WFINFO_LOG=info,libwayshot_xcap=debug`).
+    // so the module is off unless WFINFO_RS_LOG names it (e.g. `WFINFO_RS_LOG=info,libwayshot_xcap=debug`).
     // The environment is parsed after this, so its directives win.
     builder.filter_module("libwayshot_xcap", log::LevelFilter::Off);
     builder.parse_env(env);
@@ -180,7 +180,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 
     let use_x11 = prefer_x11_backend(
         std::env::var_os("DISPLAY").is_some(),
-        std::env::var("WFINFO_BACKEND").ok().as_deref(),
+        std::env::var("WFINFO_RS_BACKEND").ok().as_deref(),
     );
     info!("UI backend: {}", if use_x11 { "X11" } else { "default" });
     let options = eframe::NativeOptions {
@@ -201,7 +201,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 
     let config_clone = config.clone();
     eframe::run_native(
-        "WFinfo-ng",
+        "WFinfo-rs",
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
@@ -312,7 +312,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 /// Wayland lets no window stay on top of others or choose its position, so overlays would be
 /// hidden behind the game and Snap-it labels would not line up with the tiles. Warframe runs
 /// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
-/// `WFINFO_BACKEND=wayland` keeps the default backend.
+/// `WFINFO_RS_BACKEND=wayland` keeps the default backend.
 fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
     has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
 }
