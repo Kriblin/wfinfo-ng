@@ -12,7 +12,6 @@ makedepends=('cargo' 'clang' 'cmake' 'pkgconf')
 optdepends=('xdg-desktop-portal: screen capture on Wayland'
             'pipewire: screen capture on Wayland')
 conflicts=('wfinfo-rs-bin')
-replaces=('wfinfo-ng')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/-/archive/v$pkgver/$pkgname-v$pkgver.tar.gz")
 # Placeholder: packaging/aur/update.sh fills in pkgver and the real checksums (updpkgsums) on release.
