@@ -8,7 +8,7 @@ use clap::Parser;
 use eframe::egui::{self, Color32, Frame};
 use rdev::{EventType, Key};
 
-pub fn run() {
+pub fn run() -> eframe::Result {
     let arguments = Arguments::parse();
     let options = eframe::NativeOptions::default();
     eframe::run_native(
@@ -16,7 +16,6 @@ pub fn run() {
         options,
         Box::new(|_cc| Ok(Box::<MyApp>::new(MyApp::new(arguments)))),
     )
-    .expect("TODO: panic message");
 }
 
 #[derive(Parser, Debug)]

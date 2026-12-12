@@ -10,7 +10,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **OCR Integration**: Uses Kreuzberg Tesseract to read item names from screenshots.
 - **Value Lookup**: Displays platinum and ducat values for each detected item.
 - **Transparent Overlay**: Real-time overlay showing reward values directly over the game window.
-- **Multi-Server Support**: Compatible with both X11 and Wayland (via `xcap`).
+- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland).
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
@@ -27,7 +27,7 @@ To build and run WFinfo-ng, you need the following system dependencies:
 
 1.  **Clone the repository**:
     ```bash
-    git clone https://github.com/yourusername/wfinfo-ng.git
+    git clone https://gitlab.com/kriblin-tools/wfinfo-ng.git
     cd wfinfo-ng
     ```
 
@@ -98,7 +98,7 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 - `src/bin/main.rs`: Main entry point for the `wfinfo` binary (CLI + Overlay).
 - `src/ocr/`: Kreuzberg Tesseract OCR integration and image preprocessing.
 - `src/database/`: Database loading and fuzzy item searching logic.
-- `src/overlay/`: Egui-based implementation of the transparent HUD.
+- `src/ui/`: Egui-based main window, settings UI and the transparent overlay HUD.
 - `src/theme/`: Detection logic for different Warframe UI color themes.
 - `update.sh` / `update.bat`: Optional helper scripts for downloading Tesseract OCR language data.
 
@@ -118,6 +118,12 @@ cargo test
 ```
 - **Unit Tests**: Found within individual module files.
 - **Integration Tests**: OCR verification using images in `test-images/`.
+
+The test images are stored with [Git LFS](https://git-lfs.com/). Fetch them before running the OCR tests:
+```bash
+git lfs install
+git lfs pull
+```
 
 ## License
 

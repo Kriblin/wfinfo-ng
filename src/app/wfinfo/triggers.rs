@@ -48,8 +48,11 @@ pub(super) fn log_watcher(path: PathBuf, event_sender: mpsc::Sender<()>, capture
 
         loop {
             match receiver.recv() {
-                Ok(event) => {
-                    if event.unwrap().kind.is_modify() {
+                Ok(Err(err)) => {
+                    error!("File watcher error for {}: {}", path.display(), err);
+                }
+                Ok(Ok(event)) => {
+                    if event.kind.is_modify() {
                         let mut file = match File::open(&path) {
                             Ok(file) => file,
                             Err(err) => {
@@ -105,7 +108,10 @@ pub(super) fn log_watcher(path: PathBuf, event_sender: mpsc::Sender<()>, capture
                         debug!("Log position: {}", position);
                     }
                 }
-                Err(err) => error!("Error: {:?}", err),
+                Err(err) => {
+                    error!("File watcher channel closed, stopping log watcher: {}", err);
+                    break;
+                }
             }
         }
     });

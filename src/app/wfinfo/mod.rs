@@ -230,12 +230,28 @@ mod test {
 
     use super::*;
 
+    /// Opens and decodes an image from `test-images/`.
+    ///
+    /// The images are stored in Git LFS. Without LFS, the files are small text pointers,
+    /// which would otherwise fail with an unhelpful "Invalid PNG signature" error.
+    fn open_test_image(path: &str) -> Result<image::DynamicImage, String> {
+        if std::fs::read(path)
+            .map(|bytes| bytes.starts_with(b"version https://git-lfs"))
+            .unwrap_or(false)
+        {
+            panic!(
+                "{path} is a Git LFS pointer, not an image. Run `git lfs install && git lfs pull`."
+            );
+        }
+        ImageReader::open(path)
+            .map_err(|e| format!("Failed to open image {path}: {e}"))?
+            .decode()
+            .map_err(|e| format!("Failed to decode image {path}: {e}"))
+    }
+
     #[test]
     fn single_image() -> Result<(), Box<dyn Error>> {
-        let image = ImageReader::open("test-images/FullScreenShot2026-02-25 22-36-26255760907.png")
-            .map_err(|e| format!("Failed to open image: {}", e))?
-            .decode()
-            .map_err(|e| format!("Failed to decode image: {}", e))?;
+        let image = open_test_image("test-images/FullScreenShot2026-02-25 22-36-26255760907.png")?;
 
         let (text, _theme) = reward_image_to_reward_names(image, None)?;
         let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
@@ -274,10 +290,7 @@ mod test {
         )?;
 
         for (filename, label) in labels {
-            let image = ImageReader::open("test-images/".to_string() + &filename)
-                .map_err(|e| format!("Failed to open image {}: {}", filename, e))?
-                .decode()
-                .map_err(|e| format!("Failed to decode image {}: {}", filename, e))?;
+            let image = open_test_image(&format!("test-images/{filename}"))?;
 
             let (text, _theme) = reward_image_to_reward_names(image, None)?;
             let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
@@ -341,10 +354,7 @@ mod test {
             .into_par_iter()
             .map(
                 |(filename, label)| -> Result<usize, Box<dyn Error + Send + Sync>> {
-                    let image = ImageReader::open("test-images/".to_string() + &filename)
-                        .map_err(|e| format!("Failed to open image {}: {}", filename, e))?
-                        .decode()
-                        .map_err(|e| format!("Failed to decode image {}: {}", filename, e))?;
+                    let image = open_test_image(&format!("test-images/{filename}"))?;
 
                     let (text, _theme) = match reward_image_to_reward_names(image, None) {
                         Ok(res) => res,
@@ -411,10 +421,7 @@ mod test {
         let tests = ["FullScreenShot2026-02-25 22-49-36599898510.png"];
         for i in tests {
             let image_path = format!("test-images/{}", i);
-            let image = ImageReader::open(&image_path)
-                .map_err(|e| format!("Failed to open image {}: {}", image_path, e))?
-                .decode()
-                .map_err(|e| format!("Failed to decode image {}: {}", image_path, e))?;
+            let image = open_test_image(&image_path)?;
 
             let theme = detect_theme(&image)
                 .map_err(|e| format!("Failed to detect theme for image {}: {}", image_path, e))?;
