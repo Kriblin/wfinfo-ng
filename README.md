@@ -14,7 +14,24 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
-## Prerequisites
+## Install
+
+### Arch Linux (AUR)
+
+```bash
+yay -S wfinfo-ng       # builds from source, links the system Tesseract
+yay -S wfinfo-ng-bin   # prebuilt binary from the latest release
+```
+
+Both packages install `wfinfo`, `wfinfo-settings`, `wfinfo-relics` and `wfinfo-ability-timer`, plus a desktop entry. OCR data comes from `tesseract-data-eng` (`/usr/share/tessdata`).
+
+### Prebuilt binaries
+
+Every release on [GitLab](https://gitlab.com/kriblin-tools/wfinfo-ng/-/releases) (and the GitHub mirror) has a `wfinfo-ng-<version>-x86_64-linux.tar.gz` with Tesseract statically linked. You still need the English language data: install your distribution's `tesseract-data-eng` / `tesseract-ocr-eng` package or run `update.sh` next to the binaries.
+
+## Building from Source
+
+### Prerequisites
 
 To build and run WFinfo-ng, you need the following system dependencies:
 
@@ -23,7 +40,7 @@ To build and run WFinfo-ng, you need the following system dependencies:
 - **libxrandr**: Required for X11 screenshot capturing.
 - **curl**: Optional; only needed if you use the helper scripts to download Tesseract OCR language data.
 
-## Installation
+### Steps
 
 1.  **Clone the repository**:
     ```bash
@@ -46,6 +63,10 @@ To build and run WFinfo-ng, you need the following system dependencies:
 3.  **Build the project**:
     ```bash
     cargo build --release
+    ```
+    This downloads and statically links Tesseract/Leptonica. To link the Tesseract installed on your system instead (needs its development files and `pkg-config`):
+    ```bash
+    cargo build --release --no-default-features --features system-tesseract
     ```
 
 4.  **Install the binary**:
@@ -105,10 +126,11 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 ## Utility Binaries
 
 The project includes several specialized tools:
-- `theme_tune`: Debugging tool for tuning UI theme detection and color ranges.
-- `ability-timer`: A small overlay tool to track ESO ability timeouts.
-- `relics`: CLI tool to calculate and display potential relic values.
-- `image`: Tool to batch process images for OCR verification and labeling.
+- `wfinfo-settings`: Standalone settings window.
+- `wfinfo-ability-timer`: A small overlay tool to track ESO ability timeouts.
+- `wfinfo-relics`: CLI tool to calculate and display potential relic values.
+- `theme_tune`: Debugging tool for tuning UI theme detection and color ranges (not packaged).
+- `image`: Tool to batch process images for OCR verification and labeling (not packaged).
 
 ## Testing
 
@@ -124,6 +146,18 @@ The test images are stored with [Git LFS](https://git-lfs.com/). Fetch them befo
 git lfs install
 git lfs pull
 ```
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml` (and run `cargo check` to update `Cargo.lock`), commit and merge to `master`.
+2. Tag and push: `git tag -a v0.2.0 -m "Release notes…" && git push origin v0.2.0`.
+   The tag must match the `Cargo.toml` version. Tags like `v0.3.0-rc1` create pre-releases without touching the AUR.
+3. CI then:
+   - builds `wfinfo-ng-<version>-x86_64-linux.tar.gz`, uploads it to the GitLab package registry and creates the GitLab release (the tag message becomes the description);
+   - on GitHub (tags pushed or mirrored there), creates a GitHub release with the same tarball;
+   - for stable tags, updates `pkgver`/checksums/`.SRCINFO` of the [`packaging/aur`](packaging/aur) PKGBUILDs and pushes them to the AUR (`packaging/aur/update.sh`).
+
+AUR publishing needs a protected, masked CI/CD variable `AUR_SSH_PRIVATE_KEY_B64` in GitLab: a private key whose public key is registered with the AUR maintainer account, base64-encoded on one line (`base64 -w0 < ~/.ssh/aur_ci`) because GitLab cannot mask values that contain line breaks. Protect `v*` tags so that only tag pipelines can read it. Without the variable, the `aur-publish` job is skipped.
 
 ## License
 
