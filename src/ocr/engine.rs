@@ -1,8 +1,8 @@
 use std::{env, path::Path, sync::Mutex};
 
 use image::DynamicImage;
-use kreuzberg_tesseract::TesseractAPI as Tesseract;
 use log::debug;
+use xberg_tesseract::TesseractAPI as Tesseract;
 
 use crate::error::{OcrError, Result};
 
