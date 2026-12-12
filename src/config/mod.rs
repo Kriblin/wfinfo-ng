@@ -43,6 +43,10 @@ pub struct Config {
     /// Path to the filtered_items.json file
     pub items_file_path: Option<PathBuf>,
 
+    /// Path to the inventory.json file (owned prime parts and mastered sets)
+    #[serde(default)]
+    pub inventory_file_path: Option<PathBuf>,
+
     /// Log level (error, warn, info, debug, trace, off)
     pub log_level: String,
 
@@ -71,6 +75,7 @@ impl Default for Config {
             capture_delay_ms: 1500,
             prices_file_path: None,
             items_file_path: None,
+            inventory_file_path: None,
             log_level: "info".to_string(),
             log_timestamps: false,
             save_screenshots: false,

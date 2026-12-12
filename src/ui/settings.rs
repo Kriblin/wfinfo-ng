@@ -23,6 +23,7 @@ pub struct SettingsState {
     pub capture_delay_ms: u64,
     pub prices_file_path: String,
     pub items_file_path: String,
+    pub inventory_file_path: String,
     pub log_level: String,
     pub log_timestamps: bool,
     pub save_screenshots: bool,
@@ -50,6 +51,11 @@ impl SettingsState {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            inventory_file_path: config
+                .inventory_file_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             log_level: config.log_level.clone(),
             log_timestamps: config.log_timestamps,
             save_screenshots: config.save_screenshots,
@@ -65,6 +71,7 @@ impl SettingsState {
             capture_delay_ms: self.capture_delay_ms,
             prices_file_path: Self::parse_optional_path(&self.prices_file_path),
             items_file_path: Self::parse_optional_path(&self.items_file_path),
+            inventory_file_path: Self::parse_optional_path(&self.inventory_file_path),
             log_level: self.log_level.trim().to_string(),
             log_timestamps: self.log_timestamps,
             save_screenshots: self.save_screenshots,
@@ -152,6 +159,9 @@ impl SettingsApp {
         if prices_path_response.changed() || items_path_response.changed() {
             self.refresh_database_cache_status();
         }
+
+        ui.label("Inventory file path (empty = default, applies after restart)");
+        ui.text_edit_singleline(&mut self.state.inventory_file_path);
 
         ui.label("Log level");
         ui.text_edit_singleline(&mut self.state.log_level);
@@ -353,6 +363,7 @@ mod tests {
             capture_delay_ms: 2500,
             prices_file_path: Some(PathBuf::from("/tmp/prices.json")),
             items_file_path: Some(PathBuf::from("/tmp/items.json")),
+            inventory_file_path: Some(PathBuf::from("/tmp/inventory.json")),
             log_level: "debug".to_string(),
             log_timestamps: true,
             save_screenshots: false,
@@ -368,6 +379,7 @@ mod tests {
         assert_eq!(rebuilt.capture_delay_ms, config.capture_delay_ms);
         assert_eq!(rebuilt.prices_file_path, config.prices_file_path);
         assert_eq!(rebuilt.items_file_path, config.items_file_path);
+        assert_eq!(rebuilt.inventory_file_path, config.inventory_file_path);
         assert_eq!(rebuilt.log_level, config.log_level);
         assert_eq!(rebuilt.log_timestamps, config.log_timestamps);
         assert_eq!(rebuilt.capture_mode, config.capture_mode);
@@ -395,6 +407,7 @@ mod tests {
             capture_delay_ms: 1750,
             prices_file_path: None,
             items_file_path: None,
+            inventory_file_path: None,
             log_level: "info".to_string(),
             log_timestamps: false,
             save_screenshots: false,

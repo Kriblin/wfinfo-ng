@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::{
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread::{self, sleep},
     time::Duration,
 };
@@ -38,11 +38,12 @@ use crate::{
     },
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
+    inventory::{Inventory, inventory_path},
     ocr::{init_ocr, normalize_string, reward_image_to_reward_names, shutdown_ocr},
     ui::{
         main_window::MainApp,
         overlay::Reward,
-        state::{DetectionState, WindowCaptureState, WindowTitleState},
+        state::{DetectionState, InventoryState, WindowCaptureState, WindowTitleState},
     },
 };
 use clap::Parser;
@@ -132,9 +133,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     info!("Ensuring database files are available");
     let (prices_path, items_path) = ensure_database_files(&config)?;
 
-    let db = Database::load_from_file(&prices_path, &items_path).map_err(Box::<dyn Error>::from)?;
+    let db = Arc::new(
+        Database::load_from_file(&prices_path, &items_path).map_err(Box::<dyn Error>::from)?,
+    );
 
     info!("Loaded database");
+
+    let inventory = load_inventory(&config);
 
     if let Err(err) = init_ocr() {
         error!("{err}. Reward detection will not work until this is fixed.");
@@ -248,6 +253,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 window_title_ui,
                 window_capture_ui,
                 config_clone.capture_mode.clone(),
+                db,
+                inventory,
             )))
         }),
     )
@@ -256,6 +263,35 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Clean up OCR resources
     shutdown_ocr();
     Ok(())
+}
+
+/// Loads the inventory. If it cannot be read, the app keeps running with an inventory that
+/// is not saved, so the existing file is never overwritten.
+fn load_inventory(config: &Config) -> InventoryState {
+    let path = match inventory_path(config) {
+        Ok(path) => path,
+        Err(err) => {
+            error!("{err:#}");
+            let state = InventoryState::in_memory(Inventory::default());
+            state.set_error(format!("Inventory is not saved: {err:#}"));
+            return state;
+        }
+    };
+
+    match Inventory::load(&path) {
+        Ok(inventory) => {
+            info!("Loaded inventory from {}", path.display());
+            InventoryState::new(inventory, path)
+        }
+        Err(err) => {
+            error!("Failed to load inventory: {err:#}");
+            let state = InventoryState::in_memory(Inventory::default());
+            state.set_error(format!(
+                "Failed to load inventory, changes are not saved: {err:#}"
+            ));
+            state
+        }
+    }
 }
 
 #[cfg(test)]

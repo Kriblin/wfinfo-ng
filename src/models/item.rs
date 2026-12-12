@@ -5,9 +5,18 @@ use std::collections::HashMap;
 pub struct DucatItem {
     #[serde(default)]
     pub ducats: usize,
+    /// How many of this part one set needs.
+    #[serde(default = "one")]
+    pub count: u32,
+    #[serde(default)]
+    pub vaulted: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+fn one() -> u32 {
+    1
+}
+
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EquipmentType {
     Warframes,
     Primary,
@@ -18,6 +27,32 @@ pub enum EquipmentType {
     #[serde(rename = "Arch-Gun")]
     ArchGun,
     Skins,
+}
+
+impl EquipmentType {
+    pub const ALL: [EquipmentType; 8] = [
+        EquipmentType::Warframes,
+        EquipmentType::Primary,
+        EquipmentType::Secondary,
+        EquipmentType::Melee,
+        EquipmentType::Sentinels,
+        EquipmentType::Archwing,
+        EquipmentType::ArchGun,
+        EquipmentType::Skins,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            EquipmentType::Warframes => "Warframes",
+            EquipmentType::Primary => "Primary",
+            EquipmentType::Secondary => "Secondary",
+            EquipmentType::Melee => "Melee",
+            EquipmentType::Sentinels => "Sentinels",
+            EquipmentType::Archwing => "Archwing",
+            EquipmentType::ArchGun => "Arch-Gun",
+            EquipmentType::Skins => "Skins",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

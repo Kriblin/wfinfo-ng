@@ -39,12 +39,7 @@ pub(super) fn run_detection(
     let mut rewards = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if let Some(item) = item {
-            let set = try_find_set(item.drop_name.clone(), database);
-            let set_info = if let Some(set) = set {
-                format!("(Set:{}, Plat: {})", set.name, set.platinum)
-            } else {
-                String::new()
-            };
+            let set_info = set_info(&item.name, database);
             info!(
                 "{}\n\t{}\t{}\t{}\t{}",
                 item.drop_name,
@@ -55,6 +50,8 @@ pub(super) fn run_detection(
             );
             rewards.push(Reward {
                 name: item.drop_name.clone(),
+                item_name: item.name.clone(),
+                ownership: None,
                 platinum: item.platinum,
                 ducats: item.ducats,
                 is_best: Some(index) == best,
@@ -68,11 +65,26 @@ pub(super) fn run_detection(
     Ok((rewards, theme, raw_text))
 }
 
-fn try_find_set(item_name: String, database: &Database) -> Option<&Item> {
-    let words: Vec<&str> = item_name.split_whitespace().take(2).collect();
-    if words.len() < 2 {
-        return None;
+/// Describes the set an item belongs to, e.g. "(Set:Titania Prime Set, Plat: 80)".
+fn set_info(item_name: &str, database: &Database) -> String {
+    match database.set_for_part(item_name) {
+        Some((set, _)) => match set.platinum {
+            Some(platinum) => format!("(Set:{}, Plat: {})", set.name, platinum),
+            None => format!("(Set:{})", set.name),
+        },
+        None => String::new(),
     }
+}
 
-    database.find_item(&(words.join(" ") + " Set"), None)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_info_uses_exact_set_lookup() {
+        let db = Database::load_test_data().expect("Failed to load database");
+        assert!(set_info("Titania Prime Systems", &db).starts_with("(Set:Titania Prime Set"));
+        assert!(set_info("Afuris Prime Barrel", &db).starts_with("(Set:Afuris Prime Set"));
+        assert_eq!(set_info("Forma Blueprint", &db), "");
+    }
 }

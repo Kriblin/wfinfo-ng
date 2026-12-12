@@ -13,12 +13,15 @@ use log::debug;
 use crate::{
     capture::source::find_window_by_title,
     config::CaptureMode,
+    database::Database,
     theme::Theme,
     ui::{
-        overlay::{OverlayState, Reward, draw_overlay, draw_reward_list},
+        inventory::InventoryApp,
+        overlay::{OverlayState, Reward, draw_overlay, draw_reward_list, refresh_ownership},
         settings::SettingsApp,
         state::{
-            DetectionState, LastCaptureState, MainUiState, WindowCaptureState, WindowTitleState,
+            DetectionState, InventoryState, LastCaptureState, MainUiState, WindowCaptureState,
+            WindowTitleState,
         },
     },
 };
@@ -36,6 +39,12 @@ pub struct MainApp {
     overlay_active: bool,
     settings_open: Arc<AtomicBool>,
     settings_app: Arc<Mutex<SettingsApp>>,
+    database: Arc<Database>,
+    inventory: InventoryState,
+    /// Inventory revision the shown reward ownership was computed from.
+    ownership_revision: u64,
+    inventory_open: Arc<AtomicBool>,
+    inventory_app: Arc<Mutex<InventoryApp>>,
     last_window_check: std::time::Instant,
 }
 
@@ -46,6 +55,8 @@ impl MainApp {
         window_title_state: WindowTitleState,
         window_capture_state: WindowCaptureState,
         capture_mode: CaptureMode,
+        database: Arc<Database>,
+        inventory: InventoryState,
     ) -> Self {
         let window_title_input = window_title_state.get();
         if capture_mode == CaptureMode::Monitor {
@@ -65,8 +76,33 @@ impl MainApp {
             overlay_active: false,
             settings_open: Arc::new(AtomicBool::new(false)),
             settings_app: Arc::new(Mutex::new(SettingsApp::new())),
+            inventory_app: Arc::new(Mutex::new(InventoryApp::new(
+                database.clone(),
+                inventory.clone(),
+            ))),
+            ownership_revision: inventory.revision(),
+            database,
+            inventory,
+            inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
         }
+    }
+
+    /// Recomputes reward ownership if the inventory changed since it was last computed.
+    fn sync_ownership(&mut self) {
+        let revision = self.inventory.revision();
+        if revision == self.ownership_revision {
+            return;
+        }
+        self.ownership_revision = revision;
+        if let Some(rewards) = self.last_capture_state.rewards_mut() {
+            refresh_ownership(rewards, &self.database, &self.inventory);
+        }
+        refresh_ownership(
+            &mut self.overlay_state.rewards,
+            &self.database,
+            &self.inventory,
+        );
     }
 }
 
@@ -85,7 +121,10 @@ impl eframe::App for MainApp {
             }
         }
 
-        let did_update = if let Ok((rewards, _, _)) = self.reward_receiver.try_recv() {
+        self.sync_ownership();
+
+        let did_update = if let Ok((mut rewards, _, _)) = self.reward_receiver.try_recv() {
+            refresh_ownership(&mut rewards, &self.database, &self.inventory);
             self.last_capture_state.update(rewards.clone());
             self.overlay_state.set_rewards(rewards);
             true
@@ -119,6 +158,9 @@ impl eframe::App for MainApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The inventory may have changed in the inventory window since `logic` ran.
+        self.sync_ownership();
+
         egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("WFinfo-ng");
@@ -126,6 +168,9 @@ impl eframe::App for MainApp {
                     if ui.button("Settings").clicked() {
                         self.ui_state.open_settings();
                         self.settings_open.store(true, Ordering::SeqCst);
+                    }
+                    if ui.button("Inventory").clicked() {
+                        self.inventory_open.store(true, Ordering::SeqCst);
                     }
                 });
             });
@@ -177,6 +222,9 @@ impl eframe::App for MainApp {
             if let Some(error) = &self.ui_state.last_error {
                 ui.colored_label(egui::Color32::RED, error);
             }
+            if let Some(error) = self.inventory.last_error() {
+                ui.colored_label(egui::Color32::RED, error);
+            }
 
             ui.separator();
 
@@ -186,7 +234,7 @@ impl eframe::App for MainApp {
                     Some([]) => {
                         ui.label("The last capture did not contain any rewards.");
                     }
-                    Some(rewards) => draw_reward_list(ui, rewards),
+                    Some(rewards) => draw_reward_list(ui, rewards, Some(&self.inventory)),
                     None => {
                         ui.label("No capture result yet.");
                     }
@@ -219,6 +267,41 @@ impl eframe::App for MainApp {
                                     ui.colored_label(
                                         egui::Color32::RED,
                                         "Settings UI state is unavailable",
+                                    );
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+
+            if self.inventory_open.load(Ordering::SeqCst) {
+                let inventory_open = self.inventory_open.clone();
+                let inventory_app = self.inventory_app.clone();
+                let inventory_builder = egui::ViewportBuilder::default()
+                    .with_title("WFinfo-ng Inventory")
+                    .with_inner_size([720.0, 640.0]);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-inventory"),
+                    inventory_builder,
+                    move |viewport_ui, _class| {
+                        if viewport_ui
+                            .ctx()
+                            .input(|input| input.viewport().close_requested())
+                        {
+                            inventory_open.store(false, Ordering::SeqCst);
+                            viewport_ui.ctx().request_repaint();
+                            return;
+                        }
+
+                        egui::CentralPanel::default().show(viewport_ui, |ui| {
+                            match inventory_app.lock() {
+                                Ok(mut inventory_app) => inventory_app.ui(ui),
+                                Err(_) => {
+                                    ui.colored_label(
+                                        egui::Color32::RED,
+                                        "Inventory UI state is unavailable",
                                     );
                                 }
                             }

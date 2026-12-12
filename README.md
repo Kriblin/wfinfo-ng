@@ -11,6 +11,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **Value Lookup**: Displays platinum and ducat values for each detected item.
 - **Transparent Overlay**: Real-time overlay showing reward values directly over the game window.
 - **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland).
+- **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
@@ -106,6 +107,7 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 | `capture_delay_ms` | `--capture-delay-ms` | Delay (ms) after event before capturing | `1500` |
 | `prices_file_path` | N/A | Optional custom path for WarframeStat.us price data | App cache |
 | `items_file_path` | N/A | Optional custom path for WarframeStat.us filtered item data | App cache |
+| `inventory_file_path` | N/A | Optional custom path for the inventory (owned parts, mastered sets) | `~/.local/share/wfinfo-ng/inventory.json` |
 | `log_level` | `--log-level` | Logging level (error, warn, info, debug, trace) | `info` |
 | `log_timestamps` | `-l`, `--log-timestamps` | Enable timestamps in logs | `false` |
 
