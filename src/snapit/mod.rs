@@ -103,8 +103,35 @@ pub fn recognize_items(
             ducats: part.ducats,
         });
     }
-    items.sort_by_key(|item| (item.rect.top, item.rect.left));
+    sort_in_screen_order(&mut items);
     items
+}
+
+/// Sorts items the way the tiles are on the screen: row by row, left to right.
+///
+/// Names are aligned at the bottom of their tiles; a two-line name starts higher than a
+/// one-line name in the same row. Rows are therefore told apart by the bottom edge, with a
+/// tolerance for descenders.
+fn sort_in_screen_order(items: &mut [SnapItem]) {
+    items.sort_by_key(|item| item.rect.bottom);
+    let mut row = 0;
+    let mut row_bottom = None;
+    let mut rows = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        let tolerance = item.rect.height().max(1);
+        if row_bottom.is_some_and(|bottom: i32| item.rect.bottom - bottom > tolerance) {
+            row += 1;
+        }
+        if row_bottom.is_none_or(|bottom| item.rect.bottom - bottom > tolerance) {
+            row_bottom = Some(item.rect.bottom);
+        }
+        rows.push(row);
+    }
+    let mut keyed: Vec<(usize, SnapItem)> = rows.into_iter().zip(items.iter().cloned()).collect();
+    keyed.sort_by_key(|(row, item)| (*row, item.rect.left));
+    for (slot, (_, item)) in items.iter_mut().zip(keyed) {
+        *slot = item;
+    }
 }
 
 /// Runs Snap-it on an inventory screenshot. The theme is detected from the screen header.
@@ -141,6 +168,37 @@ pub fn snap_with_theme(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn item_at(name: &str, left: i32, top: i32, bottom: i32) -> SnapItem {
+        SnapItem {
+            item_name: name.to_string(),
+            set_name: String::new(),
+            count: 1,
+            rect: Rect {
+                left,
+                top,
+                right: left + 130,
+                bottom,
+            },
+            platinum: 0.0,
+            ducats: 0,
+        }
+    }
+
+    #[test]
+    fn items_are_in_screen_order() {
+        let mut items = vec![
+            // Second row.
+            item_at("D", 100, 787, 830),
+            // First row: a two-line name, a one-line name, and one with a descender.
+            item_at("C", 500, 365, 386),
+            item_at("B", 300, 343, 381),
+            item_at("A", 100, 365, 381),
+        ];
+        sort_in_screen_order(&mut items);
+        let names: Vec<_> = items.iter().map(|item| item.item_name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C", "D"]);
+    }
 
     #[test]
     fn detects_ranks() {

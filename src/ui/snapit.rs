@@ -8,7 +8,7 @@ use crate::{
     capture::source::CaptureOrigin,
     database::Database,
     inventory::Inventory,
-    snapit::{SnapItem, SnapResult},
+    snapit::SnapResult,
     ui::{
         overlay::{NEEDED_COLOR, ownership_text},
         state::InventoryState,
@@ -43,13 +43,9 @@ impl SnapItApp {
         }
     }
 
-    /// Shows a new result, sorted by total value. Parts whose count differs from the inventory
-    /// are selected for "Apply to inventory".
-    pub fn set_capture(&mut self, mut capture: SnapCapture) {
-        capture.result.items.sort_by(|a, b| {
-            let total = |item: &SnapItem| item.platinum * item.count as f32;
-            total(b).total_cmp(&total(a))
-        });
+    /// Shows a new result in screen order, so it can be checked tile by tile against the game.
+    /// Parts whose count differs from the inventory are selected for "Apply to inventory".
+    pub fn set_capture(&mut self, capture: SnapCapture) {
         self.selected = self.inventory.read(|inventory| {
             capture
                 .result
@@ -250,7 +246,7 @@ pub fn draw_tile_labels(ui: &mut egui::Ui, labels: &[TileLabel]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapit::layout::Rect;
+    use crate::snapit::{SnapItem, layout::Rect};
 
     fn item(name: &str, count: u32, platinum: f32) -> SnapItem {
         SnapItem {
@@ -292,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn results_are_sorted_and_differences_selected() {
+    fn results_keep_screen_order_and_differences_are_selected() {
         let inventory = InventoryState::in_memory(Inventory::default());
         inventory.update(|inventory| inventory.set_owned("Afuris Prime Link", 1));
         let mut app = app(inventory);
@@ -313,9 +309,9 @@ mod tests {
             .iter()
             .map(|i| i.item_name.as_str())
             .collect();
-        assert_eq!(names, ["Afuris Prime Barrel", "Afuris Prime Link"]);
-        // The barrel count differs from the inventory, the link count matches.
-        assert_eq!(app.selected, [true, false]);
+        assert_eq!(names, ["Afuris Prime Link", "Afuris Prime Barrel"]);
+        // The link count matches the inventory, the barrel count differs.
+        assert_eq!(app.selected, [false, true]);
     }
 
     #[test]
