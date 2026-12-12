@@ -1,0 +1,27 @@
+name: Release
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+env:
+  CARGO_TERM_COLOR: always
+permissions:
+  contents: write
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/dependencies
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release tarball
+        run: packaging/make-release-tarball.sh "$GITHUB_REF_NAME"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
+            --title "wfinfo-ng $GITHUB_REF_NAME" --generate-notes $prerelease

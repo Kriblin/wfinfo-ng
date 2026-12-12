@@ -1,7 +1,11 @@
 [package]
 name = "wfinfo-ng"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
+description = "Linux-compatible Warframe relic reward value overlay (WFinfo port)"
+license = "GPL-3.0-only"
+repository = "https://gitlab.com/kriblin-tools/wfinfo-ng"
+readme = "README.md"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -14,11 +18,11 @@ name = "wfinfo"
 path = "src/bin/main.rs"
 
 [[bin]]
-name = "settings"
+name = "wfinfo-settings"
 path = "src/bin/settings.rs"
 
 [[bin]]
-name = "ability-timer"
+name = "wfinfo-ability-timer"
 path = "src/bin/ability-timer.rs"
 
 [[bin]]
@@ -26,12 +30,19 @@ name = "image"
 path = "src/bin/image.rs"
 
 [[bin]]
-name = "relics"
+name = "wfinfo-relics"
 path = "src/bin/relics.rs"
 
 [[bin]]
 name = "theme_tune"
 path = "src/bin/theme_tune.rs"
+
+[features]
+default = ["static-tesseract"]
+# Download and statically link Leptonica/Tesseract at build time (self-contained binary).
+static-tesseract = ["xberg-tesseract/static-linking"]
+# Link the system Tesseract/Leptonica via pkg-config (used by distro packages).
+system-tesseract = ["xberg-tesseract/dynamic-linking"]
 
 [dependencies]
 anyhow = "1.0"
@@ -50,7 +61,7 @@ serde = { version = "1.0.230", features = ["serde_derive"] }
 serde-aux = "4.7.0"
 serde_json = "1.0"
 toml = "1.2"
-xberg-tesseract = "1.5"
+xberg-tesseract = { version = "1.5", default-features = false }
 thiserror = "2.0"
 xcap = "0.10"
 chrono = "0.4"
