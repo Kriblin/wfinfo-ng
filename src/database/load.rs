@@ -28,8 +28,14 @@ impl Database {
             item.platinum = 35.0 / 3.0;
         };
 
+        let match_keys = items
+            .iter()
+            .map(|item| item.drop_name.replace(' ', ""))
+            .collect();
+
         Ok(Database {
             items,
+            match_keys,
             relics: filtered_items.relics,
         })
     }

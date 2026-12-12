@@ -10,6 +10,8 @@ use crate::models::item::Relics;
 #[derive(Clone, Debug, Deserialize)]
 pub struct Database {
     items: Vec<Item>,
+    /// `items[i].drop_name` without spaces, precomputed for fuzzy matching.
+    match_keys: Vec<String>,
     pub relics: Relics,
 }
 

@@ -7,6 +7,8 @@ stages:
 
 variables:
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  # Incremental artifacts are never reused in CI and only bloat the cached target/.
+  CARGO_INCREMENTAL: "0"
 
 cache:
   key:

@@ -10,9 +10,10 @@ impl Database {
         let needle_is_set = needle_clean.ends_with("Set");
         self.items
             .iter()
-            .filter(|item| needle_is_set || !item.name.ends_with("Set"))
-            .filter_map(|item| {
-                let distance = levenshtein(&item.drop_name.replace(' ', ""), &needle_clean);
+            .zip(&self.match_keys)
+            .filter(|(item, _)| needle_is_set || !item.name.ends_with("Set"))
+            .filter_map(|(item, match_key)| {
+                let distance = levenshtein(match_key, &needle_clean);
                 let current_threshold = threshold.unwrap_or(item.drop_name.len() / 3);
                 (distance <= current_threshold).then_some((item, distance))
             })
