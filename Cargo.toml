@@ -2,6 +2,7 @@
 name = "wfinfo-ng"
 version = "0.2.0"
 edition = "2024"
+default-run = "wfinfo"
 description = "Linux-compatible Warframe relic reward value overlay (WFinfo port)"
 license = "GPL-3.0-only"
 repository = "https://gitlab.com/kriblin-tools/wfinfo-ng"
