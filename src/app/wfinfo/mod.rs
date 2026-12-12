@@ -181,7 +181,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
-    let options = eframe::NativeOptions::default();
+    let use_x11 = prefer_x11_backend(
+        std::env::var_os("DISPLAY").is_some(),
+        std::env::var("WFINFO_BACKEND").ok().as_deref(),
+    );
+    info!("UI backend: {}", if use_x11 { "X11" } else { "default" });
+    let options = eframe::NativeOptions {
+        // Overlays are transparent. egui-wgpu only gives a window a surface with alpha when the
+        // root window is transparent; the main window paints its own background.
+        viewport: eframe::egui::ViewportBuilder::default().with_transparent(true),
+        event_loop_builder: use_x11.then(|| -> eframe::EventLoopBuilderHook {
+            Box::new(|builder| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                builder.with_x11();
+            })
+        }),
+        ..Default::default()
+    };
     let detection_state_ui = detection_state.clone();
     let window_title_ui = window_title_state.clone();
     let window_capture_ui = window_capture_state.clone();
@@ -294,6 +310,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Whether the UI should run on X11, which under Wayland means XWayland.
+///
+/// Wayland lets no window stay on top of others or choose its position, so overlays would be
+/// hidden behind the game and Snap-it labels would not line up with the tiles. Warframe runs
+/// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
+/// `WFINFO_BACKEND=wayland` keeps the default backend.
+fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
+    has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
+}
+
 /// Captures the inventory screen, runs Snap-it and sends the result to the UI.
 fn run_snapit(
     config: &Config,
@@ -367,6 +393,15 @@ fn load_inventory(config: &Config) -> InventoryState {
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn x11_backend_is_preferred_when_available() {
+        assert!(prefer_x11_backend(true, None));
+        assert!(prefer_x11_backend(true, Some("x11")));
+        assert!(!prefer_x11_backend(true, Some("wayland")));
+        assert!(!prefer_x11_backend(true, Some("Wayland")));
+        assert!(!prefer_x11_backend(false, None));
+    }
 
     #[test]
     fn retries_automatic_capture_without_rewards_while_screen_is_open() {

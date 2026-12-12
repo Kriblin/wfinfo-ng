@@ -54,6 +54,24 @@ pub struct MainApp {
     last_window_check: std::time::Instant,
 }
 
+/// A transparent, click-through window that stays above the game.
+///
+/// "Always on top" is not enough: window managers such as KWin stack an active fullscreen
+/// window above it, so the overlay disappears as soon as the game is clicked. On X11 (which
+/// includes XWayland) the window is therefore override-redirect: the window manager leaves it
+/// alone, keeps it above all managed windows and uses its exact position. Native Wayland
+/// ignores both settings.
+fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_always_on_top()
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_mouse_passthrough(true)
+        .with_taskbar(false)
+        .with_override_redirect(true)
+}
+
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -206,7 +224,16 @@ impl eframe::App for MainApp {
         }
     }
 
+    /// Transparent, so the overlay windows show the game behind them. The main window paints
+    /// its own background in [`Self::ui`].
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+
         // The inventory may have changed in the inventory window since `logic` ran.
         self.sync_ownership();
 
@@ -411,16 +438,11 @@ impl eframe::App for MainApp {
                     .inventory
                     .read(|inventory| tile_labels(capture, inventory, &self.database));
                 let (position, size) = overlay_bounds(capture);
-                // Wayland ignores window positions, so the labels only line up with the tiles
-                // under X11/XWayland.
-                let labels_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-ng Snap-it Labels")
+                // Native Wayland ignores window positions and "always on top"; the app runs on
+                // X11/XWayland where it can (see `prefer_x11_backend`) so the labels line up.
+                let labels_builder = overlay_viewport("WFinfo-ng Snap-it Labels")
                     .with_position(position)
-                    .with_inner_size(size)
-                    .with_always_on_top()
-                    .with_decorations(false)
-                    .with_transparent(true)
-                    .with_mouse_passthrough(true);
+                    .with_inner_size(size);
 
                 ui.ctx().show_viewport_deferred(
                     egui::ViewportId::from_hash_of("wfinfo-snapit-overlay"),
@@ -435,12 +457,7 @@ impl eframe::App for MainApp {
 
             if self.overlay_enabled && self.overlay_active {
                 let overlay_snapshot = self.overlay_state.clone();
-                let overlay_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-ng Overlay")
-                    .with_always_on_top()
-                    .with_decorations(false)
-                    .with_transparent(true)
-                    .with_mouse_passthrough(true);
+                let overlay_builder = overlay_viewport("WFinfo-ng Overlay");
 
                 ui.ctx().show_viewport_deferred(
                     egui::ViewportId::from_hash_of("wfinfo-overlay"),

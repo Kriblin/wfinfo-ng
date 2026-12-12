@@ -6133,6 +6133,7 @@ dependencies = [
  "strsim",
  "thiserror 2.0.21",
  "toml",
+ "winit",
  "xberg-tesseract",
  "xcap",
 ]

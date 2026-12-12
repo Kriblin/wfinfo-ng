@@ -10,10 +10,10 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 - **OCR Integration**: Uses Xberg Tesseract to read item names from screenshots.
 - **Value Lookup**: Displays platinum and ducat values for each detected item.
 - **Transparent Overlay**: Real-time overlay showing reward values directly over the game window.
-- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland).
+- **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the UI runs through XWayland when it is available, because Wayland lets no window stay on top or choose its position; set `WFINFO_BACKEND=wayland` to run it as a native Wayland window instead.
 - **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
-- **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles; they line up only under X11/XWayland, because Wayland ignores window positions.
+- **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles, in a transparent window that stays on top of the game.
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
 ## Install
@@ -117,6 +117,7 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 ### Environment Variables
 - `WFINFO_LOG`: Overrides the logging level (e.g., `WFINFO_LOG=debug`).
 - `WFINFO_STYLE`: Controls terminal output styling (e.g., `WFINFO_STYLE=always`).
+- `WFINFO_BACKEND`: `wayland` runs the UI as a native Wayland window instead of through XWayland (overlays then cannot stay on top or line up with the game).
 
 ## Project Structure
 
