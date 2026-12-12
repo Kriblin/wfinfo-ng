@@ -144,7 +144,8 @@ impl InventoryApp {
                     });
             });
 
-        egui::ScrollArea::vertical()
+        // Scroll both ways so a wide list scrolls instead of spilling under the detail pane.
+        egui::ScrollArea::both()
             .id_salt("inventory-sets-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -320,10 +321,13 @@ fn draw_set_card(
         .scope_builder(
             egui::UiBuilder::new()
                 .id_salt(("inventory-card", &set.name))
+                // The card sits in a horizontal row; its own content stacks vertically.
+                .layout(egui::Layout::top_down(egui::Align::Min))
                 .sense(egui::Sense::click()),
             |ui| {
                 frame.show(ui, |ui| {
-                    ui.set_width(CARD_WIDTH - CARD_CHROME);
+                    let inner_width = CARD_WIDTH - CARD_CHROME;
+                    ui.set_width(inner_width);
                     ui.horizontal(|ui| {
                         if mastered_checkbox(ui, &mut mastered) {
                             changes.push(Change::Mastered(set.name.clone(), mastered));
@@ -336,6 +340,7 @@ fn draw_set_card(
                     });
                     ui.add(
                         egui::ProgressBar::new(progress_fraction(complete, total))
+                            .desired_width(inner_width)
                             .text(format!("{complete}/{total} parts")),
                     );
                     ui.horizontal(|ui| {
@@ -434,7 +439,7 @@ fn draw_set_detail(
     let mut mastered = inventory.is_mastered(&set.name);
 
     ui.heading(&set.name);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.checkbox(&mut mastered, "Mastered").changed() {
             changes.push(Change::Mastered(set.name.clone(), mastered));
         }
