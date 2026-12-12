@@ -97,7 +97,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let env = Env::default()
         .filter_or("WFINFO_LOG", &config.log_level)
         .write_style_or("WFINFO_STYLE", "always");
-    let mut builder = Builder::from_env(env);
+    let mut builder = Builder::new();
+    // libwayshot-xcap (Wayland capture in xcap) logs "Ignoring a wl_output with version < 4" as
+    // an error for every Wayland global that is not an output, on every capture. It is noise,
+    // so the module is off unless WFINFO_LOG names it (e.g. `WFINFO_LOG=info,libwayshot_xcap=debug`).
+    // The environment is parsed after this, so its directives win.
+    builder.filter_module("libwayshot_xcap", log::LevelFilter::Off);
+    builder.parse_env(env);
 
     if config.log_timestamps {
         builder.format_timestamp_secs();
