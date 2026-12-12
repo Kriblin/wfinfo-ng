@@ -9,24 +9,20 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           lfs: true
       - uses: ./.github/actions/dependencies
-      - uses: Swatinem/rust-cache@v2.7.3
+      - uses: Swatinem/rust-cache@v2
       - name: Check
         run: |
-          cargo clippy --workspace --all-features
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   format:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-        with:
-          lfs: true
-      - uses: ./.github/actions/dependencies
-      - uses: Swatinem/rust-cache@v2.7.3
+      - uses: actions/checkout@v4
       - name: Check
         run: |
           cargo fmt --check
@@ -35,11 +31,11 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           lfs: true
       - uses: ./.github/actions/dependencies
-      - uses: Swatinem/rust-cache@v2.7.3
+      - uses: Swatinem/rust-cache@v2
       - name: Check
         run: |
           cargo build --release
