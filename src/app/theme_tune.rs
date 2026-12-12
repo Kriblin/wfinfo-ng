@@ -19,14 +19,13 @@ use eframe::epaint::ColorImage;
 use image::{DynamicImage, ImageReader, Rgb};
 use palette::{FromColor, Hsl, Srgb};
 
-pub fn run() {
+pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions::default();
     eframe::run_native(
         "Tune theme detection",
         options,
         Box::new(|_cc| Ok(Box::<MyApp>::default())),
     )
-    .expect("TODO: panic message");
 }
 
 struct MyApp {
@@ -106,7 +105,7 @@ fn spawn_ocr_thread(
         };
 
         // Try to load the database
-        let database = match Database::load_from_file(Some(&prices_path), Some(&items_path)) {
+        let database = match Database::load_from_file(&prices_path, &items_path) {
             Ok(db) => db,
             Err(e) => {
                 eprintln!("Error loading database: {}", e);

@@ -1,12 +1,9 @@
 use image::DynamicImage;
 use log::debug;
 
-use crate::{
-    error::{OcrError, Result},
-    theme::Theme,
-};
+use crate::{error::Result, theme::Theme};
 
-use super::{OCR, detect_theme, extract_parts, image_to_string};
+use super::{detect_theme, extract_parts, image_to_string, with_ocr};
 
 pub fn normalize_string(string: &str) -> String {
     string.replace(|c: char| !c.is_ascii_alphabetic(), "")
@@ -24,14 +21,12 @@ pub fn reward_image_to_reward_names(
     let parts = extract_parts(&image, theme.clone());
     debug!("Extracted {} part images", parts.len());
 
-    let mut results = Vec::new();
-    let mut ocr_lock = OCR
-        .lock()
-        .map_err(|e| OcrError::ProcessingError(format!("Failed to lock OCR mutex: {}", e)))?;
-
-    for part_image in parts {
-        results.push(image_to_string(&mut ocr_lock, &part_image)?);
-    }
+    let results = with_ocr(|ocr| {
+        parts
+            .iter()
+            .map(|part_image| image_to_string(ocr, part_image))
+            .collect::<Result<Vec<_>>>()
+    })?;
 
     Ok((results, theme))
 }

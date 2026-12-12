@@ -16,6 +16,13 @@ cache:
     - .cargo/registry/
     - .cargo/git/
     - target/
+    - tessdata/
+
+# System libraries needed to build the crate (tesseract, X11/Wayland capture, egui).
+.system-deps:
+  before_script:
+    - apt-get update -yqq
+    - apt-get install -yqq --no-install-recommends libclang-dev build-essential libtesseract-dev tesseract-ocr-eng xorg-dev libwayland-dev libwayland-egl1 libegl1-mesa-dev cmake libpipewire-0.3-dev libgbm-dev jq
 
 format:
   stage: formatting
@@ -24,24 +31,31 @@ format:
   script:
     - cargo fmt --check
 
-test:
+clippy:
   stage: testing
+  extends: .system-deps
   needs:
     - format
-  before_script:
-    - apt-get update -yqq
-    - apt-get install -yqq --no-install-recommends libclang-dev build-essential libtesseract-dev tesseract-ocr-eng xorg-dev libwayland-dev libwayland-egl1 libegl1-mesa-dev cmake libpipewire-0.3-dev libgbm-dev jq
-    - ./update.sh
   script:
+    - rustup component add clippy
+    - cargo clippy --all-targets -- -D warnings
+
+test:
+  stage: testing
+  extends: .system-deps
+  needs:
+    - format
+  script:
+    # tessdata/ is cached; only download the OCR language data when missing.
+    - '[ -f tessdata/eng.traineddata ] || ./update.sh'
     - cargo test --workspace
 
 release-build:
   stage: release
+  extends: .system-deps
   needs:
+    - clippy
     - test
-  before_script:
-    - apt-get update -yqq
-    - apt-get install -yqq --no-install-recommends libclang-dev build-essential libtesseract-dev tesseract-ocr-eng xorg-dev libwayland-dev libwayland-egl1 libegl1-mesa-dev cmake libpipewire-0.3-dev libgbm-dev jq
   script:
     - cargo build --release
   rules:

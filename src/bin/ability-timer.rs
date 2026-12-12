@@ -1,3 +1,3 @@
-fn main() {
-    wfinfo::app::ability_timer::run();
+fn main() -> eframe::Result {
+    wfinfo::app::ability_timer::run()
 }

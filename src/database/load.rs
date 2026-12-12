@@ -14,15 +14,8 @@ use crate::{
 use super::{Database, Item};
 
 impl Database {
-    pub fn load_from_file(
-        prices: Option<&Path>,
-        filtered_items: Option<&Path>,
-    ) -> Result<Database> {
-        let prices_path = prices.unwrap_or_else(|| Path::new("test-data/prices.json"));
+    pub fn load_from_file(prices_path: &Path, filtered_items_path: &Path) -> Result<Database> {
         let price_table = Self::load_prices(prices_path)?;
-
-        let filtered_items_path =
-            filtered_items.unwrap_or_else(|| Path::new("test-data/filtered_items.json"));
         let filtered_items = Self::load_filtered_items(filtered_items_path)?;
 
         let mut items = Self::process_items(
@@ -39,6 +32,15 @@ impl Database {
             items,
             relics: filtered_items.relics,
         })
+    }
+
+    /// Loads the database from the snapshot in `test-data/`.
+    #[cfg(test)]
+    pub(crate) fn load_test_data() -> Result<Database> {
+        Self::load_from_file(
+            Path::new("test-data/prices.json"),
+            Path::new("test-data/filtered_items.json"),
+        )
     }
 
     fn load_prices(prices_path: &Path) -> Result<HashMap<String, f32>> {

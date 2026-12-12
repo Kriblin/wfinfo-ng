@@ -92,7 +92,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("Error updating database files: {}", e))?;
 
     // Load the database
-    let database = Database::load_from_file(Some(&prices_path), Some(&items_path))
+    let database = Database::load_from_file(&prices_path, &items_path)
         .map_err(|e| format!("Error loading database: {}", e))?;
 
     let mut args = std::env::args().skip(1);

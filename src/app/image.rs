@@ -53,7 +53,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         // Load the database
-        let db = match Database::load_from_file(Some(&prices_path), Some(&items_path)) {
+        let db = match Database::load_from_file(&prices_path, &items_path) {
             Ok(db) => db,
             Err(e) => {
                 eprintln!("Error loading database: {}", e);

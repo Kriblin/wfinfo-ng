@@ -1,4 +1,4 @@
-use levenshtein::levenshtein;
+use strsim::levenshtein;
 
 use crate::error::{DatabaseError, Result};
 
