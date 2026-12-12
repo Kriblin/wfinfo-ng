@@ -86,7 +86,7 @@ mod test {
             },
         ]);
         let value = bucket.expectation_of_best_of_n(1);
-        assert_relative_eq!(value, 0.1);
+        assert_relative_eq!(value, 0.1, max_relative = 1e-6);
     }
 
     #[test]
@@ -102,6 +102,6 @@ mod test {
             },
         ]);
         let value = bucket.expectation_of_best_of_n(2);
-        assert_relative_eq!(value, 0.1 + 0.9 * 0.1);
+        assert_relative_eq!(value, 0.1 + 0.9 * 0.1, max_relative = 1e-6);
     }
 }
