@@ -87,7 +87,19 @@ fn best_trace_dump(database: &Database) {
         .for_each(|(name, value)| println!("{}:  \t{}", name, value));
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// Relic tier to show, or the best Void Trace use.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RelicType {
+    Lith,
+    Meso,
+    Neo,
+    Axi,
+    /// Which relics give the most for the Void Traces spent on refining
+    Tracedump,
+}
+
+/// Prints the value of the relics of one tier, refined with `relic_count` relics.
+pub fn run(relic_type: RelicType, relic_count: u32) -> Result<(), Box<dyn std::error::Error>> {
     let (prices_path, items_path) = ensure_database_files(&Config::default())
         .map_err(|e| format!("Error updating database files: {}", e))?;
 
@@ -95,45 +107,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::load_from_file(&prices_path, &items_path)
         .map_err(|e| format!("Error loading database: {}", e))?;
 
-    let mut args = std::env::args().skip(1);
-
-    // Get the relic type from arguments
-    let relic_type = match args.next() {
-        Some(arg) => arg,
-        None => {
-            eprintln!("Usage: relics <relic_type> [relic_count]");
-            eprintln!("  relic_type: lith, meso, neo, axi, or tracedump");
-            eprintln!("  relic_count: number of relics (default: 4)");
-            return Err("No relic type provided".into());
-        }
-    };
-
-    // Process based on relic type
-    let relics = match relic_type.to_lowercase().as_str() {
-        "lith" => &database.relics.lith,
-        "meso" => &database.relics.meso,
-        "neo" => &database.relics.neo,
-        "axi" => &database.relics.axi,
-        "tracedump" => {
+    let relics = match relic_type {
+        RelicType::Lith => &database.relics.lith,
+        RelicType::Meso => &database.relics.meso,
+        RelicType::Neo => &database.relics.neo,
+        RelicType::Axi => &database.relics.axi,
+        RelicType::Tracedump => {
             best_trace_dump(&database);
             return Ok(());
         }
-        s => {
-            eprintln!("Usage: relics <relic_type> [relic_count]");
-            eprintln!("  relic_type: lith, meso, neo, axi, or tracedump");
-            return Err(format!("Invalid relic type: {}", s).into());
-        }
-    };
-
-    // Get the relic count from arguments
-    let relic_count: u32 = match args.next() {
-        Some(count_str) => match count_str.parse() {
-            Ok(count) => count,
-            Err(e) => {
-                return Err(format!("Failed to parse relic count '{}': {}", count_str, e).into());
-            }
-        },
-        None => 4, // Default value
     };
 
     // Calculate and display relic values

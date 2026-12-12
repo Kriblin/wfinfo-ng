@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod cli;
 
-pub use cli::Args;
+pub use cli::{Args, Command};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum CaptureMode {

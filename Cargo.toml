@@ -21,23 +21,8 @@ path = "src/bin/main.rs"
 test = false
 
 [[bin]]
-name = "wfinfo-settings"
-path = "src/bin/settings.rs"
-test = false
-
-[[bin]]
-name = "wfinfo-ability-timer"
-path = "src/bin/ability-timer.rs"
-test = false
-
-[[bin]]
 name = "image"
 path = "src/bin/image.rs"
-test = false
-
-[[bin]]
-name = "wfinfo-relics"
-path = "src/bin/relics.rs"
 test = false
 
 [[bin]]

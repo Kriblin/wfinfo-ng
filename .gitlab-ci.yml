@@ -66,10 +66,7 @@ release-build:
     name: "wfinfo-ng-$CI_COMMIT_REF_SLUG"
     paths:
       - target/release/wfinfo
-      - target/release/wfinfo-settings
-      - target/release/wfinfo-ability-timer
       - target/release/image
-      - target/release/wfinfo-relics
       - target/release/theme_tune
     expire_in: 1 week
 

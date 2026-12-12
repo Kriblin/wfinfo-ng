@@ -30,15 +30,12 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --no-default-features --features system-tesseract \
-    --bin wfinfo --bin wfinfo-settings --bin wfinfo-relics --bin wfinfo-ability-timer
+    --bin wfinfo
 }
 
 package() {
   cd "$(_srcdir)"
-  local bin
-  for bin in wfinfo wfinfo-settings wfinfo-relics wfinfo-ability-timer; do
-    install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
-  done
+  install -Dm755 target/release/wfinfo "$pkgdir/usr/bin/wfinfo"
   install -Dm644 packaging/wfinfo-ng.desktop "$pkgdir/usr/share/applications/wfinfo-ng.desktop"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

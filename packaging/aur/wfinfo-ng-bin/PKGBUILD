@@ -21,10 +21,7 @@ sha256sums=('SKIP')
 
 package() {
   cd "$srcdir/$_pkgname-$pkgver-x86_64-linux"
-  local bin
-  for bin in wfinfo wfinfo-settings wfinfo-relics wfinfo-ability-timer; do
-    install -Dm755 "$bin" "$pkgdir/usr/bin/$bin"
-  done
+  install -Dm755 wfinfo "$pkgdir/usr/bin/wfinfo"
   install -Dm644 wfinfo-ng.desktop "$pkgdir/usr/share/applications/wfinfo-ng.desktop"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$_pkgname/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$_pkgname/LICENSE"
