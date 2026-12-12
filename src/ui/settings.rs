@@ -141,112 +141,141 @@ impl SettingsApp {
         }
         ui.separator();
 
-        ui.label("Game log file path");
-        ui.text_edit_singleline(&mut self.state.game_log_file_path);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
+                card(ui, "Settings", |ui| self.settings_form(ui));
+                ui.add_space(8.0);
+                card(ui, "Database", |ui| self.database_section(ui));
 
-        ui.label("Window name");
-        ui.text_edit_singleline(&mut self.state.window_name);
+                if let Some(status) = &self.status {
+                    ui.add_space(8.0);
+                    ui.label(status);
+                }
+            });
+    }
 
-        ui.label("Hotkey");
-        ui.text_edit_singleline(&mut self.state.hotkey);
+    fn settings_form(&mut self, ui: &mut egui::Ui) {
+        let mut database_paths_changed = false;
 
-        ui.label("Snap-it hotkey (inventory screen)");
-        ui.text_edit_singleline(&mut self.state.snapit_hotkey);
+        egui::Grid::new("settings-form")
+            .num_columns(2)
+            .spacing([16.0, 8.0])
+            .striped(true)
+            .show(ui, |ui| {
+                text_row(ui, "Game log file path", &mut self.state.game_log_file_path);
+                text_row(ui, "Window name", &mut self.state.window_name);
+                text_row(ui, "Hotkey", &mut self.state.hotkey);
+                text_row(
+                    ui,
+                    "Snap-it hotkey (inventory screen)",
+                    &mut self.state.snapit_hotkey,
+                );
 
-        ui.label("Capture delay (ms)");
-        ui.add(egui::DragValue::new(&mut self.state.capture_delay_ms).speed(50));
+                ui.label("Capture delay (ms)");
+                ui.add(egui::DragValue::new(&mut self.state.capture_delay_ms).speed(50));
+                ui.end_row();
 
-        ui.label("Prices file path");
-        let prices_path_response = ui.text_edit_singleline(&mut self.state.prices_file_path);
+                database_paths_changed |=
+                    text_row(ui, "Prices file path", &mut self.state.prices_file_path).changed();
+                database_paths_changed |=
+                    text_row(ui, "Items file path", &mut self.state.items_file_path).changed();
 
-        ui.label("Items file path");
-        let items_path_response = ui.text_edit_singleline(&mut self.state.items_file_path);
+                ui.label("Inventory file path");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.state.inventory_file_path)
+                        .hint_text("empty = default, applies after restart")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.end_row();
 
-        if prices_path_response.changed() || items_path_response.changed() {
+                text_row(ui, "Log level", &mut self.state.log_level);
+
+                ui.label("Log timestamps");
+                ui.checkbox(&mut self.state.log_timestamps, "");
+                ui.end_row();
+
+                ui.label("Save screenshots to test-images");
+                ui.checkbox(&mut self.state.save_screenshots, "");
+                ui.end_row();
+
+                ui.label("Capture mode");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.state.capture_mode, CaptureMode::Window, "Window");
+                    ui.radio_value(
+                        &mut self.state.capture_mode,
+                        CaptureMode::Monitor,
+                        "Monitor",
+                    );
+                });
+                ui.end_row();
+            });
+
+        if database_paths_changed {
             self.refresh_database_cache_status();
         }
 
-        ui.label("Inventory file path (empty = default, applies after restart)");
-        ui.text_edit_singleline(&mut self.state.inventory_file_path);
-
-        ui.label("Log level");
-        ui.text_edit_singleline(&mut self.state.log_level);
-
-        ui.checkbox(&mut self.state.log_timestamps, "Log timestamps");
-        ui.checkbox(
-            &mut self.state.save_screenshots,
-            "Save screenshots to test-images",
-        );
-
-        ui.separator();
-
-        ui.label("Capture mode");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut self.state.capture_mode, CaptureMode::Window, "Window");
-            ui.radio_value(
-                &mut self.state.capture_mode,
-                CaptureMode::Monitor,
-                "Monitor",
-            );
-        });
-
-        ui.separator();
+        ui.add_space(8.0);
         if ui.button("Save settings").clicked() {
-            let config = self.state.to_config();
-            match config.validate() {
-                Ok(()) => match config.save() {
-                    Ok(()) => {
-                        let saved_path = Config::get_config_file_path()
-                            .ok()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "unknown location".to_string());
-                        self.status = Some(format!("Saved to {saved_path}"));
-                    }
-                    Err(err) => {
-                        self.status = Some(format!("Save failed: {err}"));
-                    }
-                },
-                Err(err) => {
-                    self.status = Some(format!("Validation failed: {err}"));
-                }
-            }
+            self.save_settings();
         }
+    }
 
-        ui.separator();
-        ui.heading("Database cache");
+    fn save_settings(&mut self) {
+        let config = self.state.to_config();
+        self.status = Some(match config.validate() {
+            Ok(()) => match config.save() {
+                Ok(()) => {
+                    let saved_path = Config::get_config_file_path()
+                        .ok()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "unknown location".to_string());
+                    format!("Saved to {saved_path}")
+                }
+                Err(err) => format!("Save failed: {err}"),
+            },
+            Err(err) => format!("Validation failed: {err}"),
+        });
+    }
+
+    fn database_section(&mut self, ui: &mut egui::Ui) {
         if let Some(result) = &self.database_refresh_result {
             render_cached_file_status(ui, "Prices", &result.prices);
             render_cached_file_status(ui, "Items", &result.items);
         }
 
-        let refresh_clicked = ui
-            .add_enabled(
-                !self.database_refresh_in_progress,
-                egui::Button::new("Refresh database"),
-            )
-            .clicked();
-        if refresh_clicked {
-            let config = self.state.to_config();
-            let (sender, receiver) = mpsc::channel();
-            let ctx = ui.ctx().clone();
-            self.database_refresh_receiver = Some(receiver);
-            self.database_refresh_in_progress = true;
-            self.status = Some("Refreshing database...".to_string());
-            thread::spawn(move || {
-                let result =
-                    refresh_database_files_with_status(&config).map_err(|err| format!("{err:#}"));
-                let _ = sender.send(result);
-                ctx.request_repaint();
-            });
-        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let update_clicked = ui
+                .add_enabled(
+                    !self.database_refresh_in_progress,
+                    egui::Button::new("Update database"),
+                )
+                .clicked();
+            if update_clicked {
+                self.start_database_refresh(ui.ctx().clone());
+            }
 
-        if self.database_refresh_in_progress {
-            ui.label("Refresh in progress");
-        }
+            if self.database_refresh_in_progress {
+                ui.spinner();
+                ui.label("Update in progress");
+            }
+        });
+    }
 
-        if let Some(status) = &self.status {
-            ui.label(status);
-        }
+    fn start_database_refresh(&mut self, ctx: egui::Context) {
+        let config = self.state.to_config();
+        let (sender, receiver) = mpsc::channel();
+        self.database_refresh_receiver = Some(receiver);
+        self.database_refresh_in_progress = true;
+        self.status = Some("Refreshing database...".to_string());
+        thread::spawn(move || {
+            let result =
+                refresh_database_files_with_status(&config).map_err(|err| format!("{err:#}"));
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
     }
 
     fn poll_database_refresh(&mut self) {
@@ -292,6 +321,26 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ui(ui);
     }
+}
+
+/// Renders a full-width bordered card with a heading.
+fn card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style())
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading(title);
+            ui.add_space(4.0);
+            add_contents(ui);
+        });
+}
+
+/// Adds a `label | text field` row to a two-column grid.
+fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Response {
+    ui.label(label);
+    let response = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+    ui.end_row();
+    response
 }
 
 fn render_cached_file_status(ui: &mut egui::Ui, label: &str, result: &CachedFileRefreshResult) {
