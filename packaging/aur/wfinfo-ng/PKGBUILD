@@ -14,6 +14,7 @@ optdepends=('xdg-desktop-portal: screen capture on Wayland'
 conflicts=('wfinfo-ng-bin')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/-/archive/v$pkgver/$pkgname-v$pkgver.tar.gz")
+# Placeholder: packaging/aur/update.sh fills in pkgver and the real checksums (updpkgsums) on release.
 sha256sums=('SKIP')
 
 _srcdir() { echo "$srcdir/$pkgname-v$pkgver"; }
