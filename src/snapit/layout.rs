@@ -20,6 +20,8 @@ const COUNT_LEFT: f32 = 35.0;
 const COUNT_RIGHT: f32 = 100.0;
 const COUNT_TOP: f32 = 2.0;
 const COUNT_BOTTOM: f32 = 34.0;
+/// Left edge of [`count_corner`], relative to the tile, at 1080p.
+const COUNT_CORNER_LEFT: f32 = 3.0;
 /// Height range of label words at 1080p; anything else is noise from the item art.
 const MIN_WORD_HEIGHT: f32 = 9.0;
 const MAX_WORD_HEIGHT: f32 = 45.0;
@@ -237,6 +239,19 @@ pub fn find_names(words: &[Word], image_height: u32) -> Vec<TextGroup> {
 }
 
 /// Area of the tile where its count is shown.
+/// Top-left corner of the tile, with the check mark (or another icon) and the count right of
+/// it. Starts just inside the tile so the icon is in it even when the tile position is a few
+/// pixels off.
+pub fn count_corner(name: &TextGroup, image_height: u32) -> Rect {
+    let scale = scale_for(image_height);
+    let area = count_area(name, image_height);
+    let tile_left = name.column_center as f32 - TILE_WIDTH * scale / 2.0;
+    Rect {
+        left: (tile_left + COUNT_CORNER_LEFT * scale) as i32,
+        ..area
+    }
+}
+
 pub fn count_area(name: &TextGroup, image_height: u32) -> Rect {
     let scale = scale_for(image_height);
     let tile_left = name.column_center as f32 - TILE_WIDTH * scale / 2.0;

@@ -152,7 +152,74 @@ fn ink_height(mask: &GrayImage) -> u32 {
 }
 
 /// Reads the count shown in `area` of the screenshot, if there is one.
-pub fn read_count(image: &DynamicImage, theme: &Theme, area: Rect) -> Result<Option<u32>> {
+/// Bounding boxes (left, top, right, bottom; inclusive) of the 8-connected black shapes.
+fn shapes(mask: &GrayImage) -> Vec<(u32, u32, u32, u32)> {
+    let (width, height) = mask.dimensions();
+    let mut seen = vec![false; (width * height) as usize];
+    let mut boxes = Vec::new();
+    for start_y in 0..height {
+        for start_x in 0..width {
+            let index = (start_y * width + start_x) as usize;
+            if seen[index] || mask.get_pixel(start_x, start_y).0[0] != 0 {
+                continue;
+            }
+            seen[index] = true;
+            let mut bounds = (start_x, start_y, start_x, start_y);
+            let mut stack = vec![(start_x, start_y)];
+            while let Some((x, y)) = stack.pop() {
+                bounds = (
+                    bounds.0.min(x),
+                    bounds.1.min(y),
+                    bounds.2.max(x),
+                    bounds.3.max(y),
+                );
+                for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                        let neighbour = (ny * width + nx) as usize;
+                        if !seen[neighbour] && mask.get_pixel(nx, ny).0[0] == 0 {
+                            seen[neighbour] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            boxes.push(bounds);
+        }
+    }
+    boxes
+}
+
+/// Keeps only the ink right of the first icon in a tile corner, which is where the count is.
+/// Returns false if there is no icon: tiles without a count show none.
+///
+/// Icons (the check mark) are wider than a digit; digits of one number are separate shapes.
+fn keep_right_of_icon(mask: &mut GrayImage, min_icon_width: u32) -> bool {
+    let mut found = shapes(mask);
+    found.sort_by_key(|shape| shape.0);
+    let Some(&(_, _, icon_right, _)) = found
+        .iter()
+        .find(|(left, _, right, _)| right - left + 1 >= min_icon_width)
+    else {
+        return false;
+    };
+    for y in 0..mask.height() {
+        for x in 0..=icon_right.min(mask.width() - 1) {
+            mask.put_pixel(x, y, Luma([255]));
+        }
+    }
+    true
+}
+
+/// Width of the check mark at 1080p is about 22 px, a digit is at most about 13 px wide.
+const MIN_ICON_WIDTH: f32 = 17.0;
+/// Digits are about 16 px high at 1080p; smaller ink is a speck of art.
+const MIN_DIGIT_HEIGHT: f32 = 11.0;
+
+/// Reads the count in the top-left corner of a tile (`corner`, see
+/// [`crate::snapit::layout::count_corner`]), if there is one.
+pub fn read_count(image: &DynamicImage, theme: &Theme, corner: Rect) -> Result<Option<u32>> {
+    let scale = image.height() as f32 / 1080.0;
+    let area = corner;
     let left = area.left.clamp(0, image.width() as i32) as u32;
     let top = area.top.clamp(0, image.height() as i32) as u32;
     let right = area.right.clamp(0, image.width() as i32) as u32;
@@ -162,10 +229,13 @@ pub fn read_count(image: &DynamicImage, theme: &Theme, area: Rect) -> Result<Opt
     }
     let crop = image.crop_imm(left, top, right - left, bottom - top);
     let mut mask = text_mask(&crop, theme);
+    // Lines of the item background run through the corner and touch its border.
     clear_border_shapes(&mut mask);
-    // Digits fill about half of the area's height; less ink is a speck of art, and Tesseract
-    // would only guess.
-    if ink_height(&mask) * 2 < mask.height() {
+    if !keep_right_of_icon(&mut mask, (MIN_ICON_WIDTH * scale) as u32) {
+        return Ok(None);
+    }
+    // Without digit-sized ink Tesseract would only guess.
+    if (ink_height(&mask) as f32) < MIN_DIGIT_HEIGHT * scale {
         return Ok(None);
     }
     let filtered = upscale(mask);
@@ -256,6 +326,41 @@ mod tests {
         assert_eq!(filtered.dimensions(), (4 * UPSCALE, 2 * UPSCALE));
         assert_eq!(filtered.get_pixel(0, 0).0, [255]);
         assert!(filtered.get_pixel(UPSCALE + UPSCALE / 2, 0).0[0] < 128);
+    }
+
+    #[test]
+    fn only_ink_right_of_the_icon_is_kept() {
+        let mut mask = GrayImage::from_pixel(60, 30, Luma([255]));
+        // A check-mark-sized ring, then a narrow digit.
+        for y in 5..27 {
+            for x in 4..26 {
+                let border = y == 5 || y == 26 || x == 4 || x == 25;
+                if border {
+                    mask.put_pixel(x, y, Luma([0]));
+                }
+            }
+        }
+        for y in 8..24 {
+            for x in 33..43 {
+                mask.put_pixel(x, y, Luma([0]));
+            }
+        }
+        assert!(keep_right_of_icon(&mut mask, 17));
+        assert_eq!(mask.get_pixel(4, 10).0[0], 255);
+        assert_eq!(mask.get_pixel(35, 10).0[0], 0);
+        assert_eq!(ink_height(&mask), 16);
+    }
+
+    #[test]
+    fn corner_without_icon_has_no_count() {
+        let mut mask = GrayImage::from_pixel(60, 30, Luma([255]));
+        // Only a digit-like speck of art.
+        for y in 8..24 {
+            for x in 33..43 {
+                mask.put_pixel(x, y, Luma([0]));
+            }
+        }
+        assert!(!keep_right_of_icon(&mut mask, 17));
     }
 
     #[test]
