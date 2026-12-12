@@ -107,10 +107,13 @@ release:
     - release-tarball
   script:
     - echo "Creating release $CI_COMMIT_TAG"
+    # The release step passes the description through a shell command, where characters such
+    # as `<` or backticks in the tag message break it. A file path is passed as is instead.
+    - printf '%s\n' "$CI_COMMIT_TAG_MESSAGE" > release-notes.md
   release:
     tag_name: "$CI_COMMIT_TAG"
     name: "wfinfo-ng $CI_COMMIT_TAG"
-    description: "$CI_COMMIT_TAG_MESSAGE"
+    description: "./release-notes.md"
     assets:
       links:
         - name: "wfinfo-ng-${VERSION}-x86_64-linux.tar.gz"
