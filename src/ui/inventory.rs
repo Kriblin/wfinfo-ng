@@ -1,10 +1,14 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use eframe::egui;
 
 use crate::{
     database::{Database, PrimeSet},
     inventory::Inventory,
+    market::{
+        MarketCommand, MarketHandle, OrderRequest, OrderType, PriceEntry, market_slug, market_url,
+        service::StatusMessage,
+    },
     models::item::EquipmentType,
     ui::state::InventoryState,
 };
@@ -13,17 +17,128 @@ use crate::{
 const CARD_WIDTH: f32 = 230.0;
 /// Inner margin plus stroke on both sides of a card frame.
 const CARD_CHROME: f32 = 18.0;
-const MARKET_ITEM_URL: &str = "https://warframe.market/items/";
 const READY_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
+const MAX_PLATINUM: u32 = 900_000;
+const MAX_QUANTITY: u32 = 9_999;
 
 /// Window for tracking owned prime parts and mastered sets.
 pub struct InventoryApp {
     database: Arc<Database>,
     inventory: InventoryState,
+    market: MarketHandle,
     filter: InventoryFilter,
     view: ViewMode,
     /// Name of the set shown in the detail pane.
     selected: Option<String>,
+    /// The sell order being filled in, if the form is open.
+    sell_form: Option<SellForm>,
+}
+
+/// The form for a new sell order on warframe.market.
+#[derive(Clone, Debug, PartialEq)]
+struct SellForm {
+    item_name: String,
+    platinum: u32,
+    quantity: u32,
+    visible: bool,
+}
+
+impl SellForm {
+    /// Starts at the cached average price, rounded up.
+    fn new(item_name: &str, platinum: f32, quantity: u32) -> Self {
+        Self {
+            item_name: item_name.to_string(),
+            platinum: (platinum.ceil() as u32).clamp(1, MAX_PLATINUM),
+            quantity: quantity.clamp(1, MAX_QUANTITY),
+            visible: true,
+        }
+    }
+
+    fn request(&self) -> OrderRequest {
+        OrderRequest {
+            slug: market_slug(&self.item_name),
+            order_type: OrderType::Sell,
+            platinum: self.platinum,
+            quantity: self.quantity,
+            visible: self.visible,
+        }
+    }
+}
+
+/// The warframe.market slugs of a set and its parts.
+fn set_slugs(set: &PrimeSet) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(set.name.as_str())
+        .chain(set.parts.iter().map(|part| part.drop_name.as_str()))
+        .map(market_slug)
+}
+
+/// What the detail pane needs from the market, copied out of its shared state.
+struct MarketInfo {
+    signed_in: bool,
+    message: Option<StatusMessage>,
+    /// "Listed: 45p ×2" by item slug, for the items of the selected set.
+    listed: HashMap<String, String>,
+    /// Live prices by item slug, for the items of the selected set.
+    prices: HashMap<String, PriceEntry>,
+}
+
+impl MarketInfo {
+    fn read(market: &MarketHandle, set: Option<&PrimeSet>) -> Self {
+        market.read(|state| {
+            let mut listed = HashMap::new();
+            let mut prices = HashMap::new();
+            for slug in set.into_iter().flat_map(set_slugs) {
+                let orders: Vec<String> = state
+                    .sell_orders_for(&slug)
+                    .map(|order| format!("{}p ×{}", order.platinum, order.quantity))
+                    .collect();
+                if !orders.is_empty() {
+                    listed.insert(slug.clone(), format!("Listed: {}", orders.join(", ")));
+                }
+                if let Some(entry) = state.prices(&slug) {
+                    prices.insert(slug, entry.clone());
+                }
+            }
+            Self {
+                signed_in: state.is_signed_in(),
+                message: state.message.clone(),
+                listed,
+                prices,
+            }
+        })
+    }
+
+    fn listing(&self, item_name: &str) -> Option<&str> {
+        self.listed.get(&market_slug(item_name)).map(String::as_str)
+    }
+
+    fn price(&self, item_name: &str) -> Option<&PriceEntry> {
+        self.prices.get(&market_slug(item_name))
+    }
+}
+
+/// "45p / 38p": the lowest sell and highest buy offer of online players.
+fn live_price_label(ui: &mut egui::Ui, entry: Option<&PriceEntry>) {
+    const HOVER: &str = "Lowest sell offer / highest buy offer of players online on \
+                         warframe.market right now";
+    match entry {
+        None | Some(PriceEntry::Loading) => {
+            ui.spinner().on_hover_text("Loading live prices");
+        }
+        Some(PriceEntry::Failed { error, .. }) => {
+            ui.weak("unavailable").on_hover_text(error);
+        }
+        Some(PriceEntry::Loaded { top, .. }) => {
+            let side =
+                |price: Option<u32>| price.map_or_else(|| "–".to_string(), |p| format!("{p}p"));
+            ui.label(format!(
+                "{} / {}",
+                side(top.best_sell()),
+                side(top.best_buy())
+            ))
+            .on_hover_text(HOVER);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,13 +208,15 @@ enum Change {
 }
 
 impl InventoryApp {
-    pub fn new(database: Arc<Database>, inventory: InventoryState) -> Self {
+    pub fn new(database: Arc<Database>, inventory: InventoryState, market: MarketHandle) -> Self {
         Self {
             database,
             inventory,
+            market,
             filter: InventoryFilter::default(),
             view: ViewMode::default(),
             selected: None,
+            sell_form: None,
         }
     }
 
@@ -135,8 +252,27 @@ impl InventoryApp {
                             .selected
                             .as_deref()
                             .and_then(|name| database.sets().iter().find(|set| set.name == name));
+                        // Loads prices that are missing or stale; a no-op while they are fresh.
+                        if let Some(set) = selected {
+                            self.market.request_prices(ui.ctx(), set_slugs(set), false);
+                        }
+                        let market = MarketInfo::read(&self.market, selected);
                         match selected {
-                            Some(set) => draw_set_detail(ui, set, &snapshot, &mut changes),
+                            Some(set) => {
+                                let mut refresh_prices = false;
+                                draw_set_detail(
+                                    ui,
+                                    set,
+                                    &snapshot,
+                                    &market,
+                                    &mut self.sell_form,
+                                    &mut refresh_prices,
+                                    &mut changes,
+                                );
+                                if refresh_prices {
+                                    self.market.request_prices(ui.ctx(), set_slugs(set), true);
+                                }
+                            }
                             None => {
                                 ui.weak("Select a set to see and edit its parts.");
                             }
@@ -188,6 +324,8 @@ impl InventoryApp {
                 }
             });
 
+        self.draw_sell_form(ui.ctx());
+
         if !changes.is_empty() {
             self.inventory.update(|inventory| {
                 for change in changes {
@@ -200,6 +338,52 @@ impl InventoryApp {
             });
             // Let the main window refresh the owned counts it shows for the last capture.
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+
+    fn draw_sell_form(&mut self, ctx: &egui::Context) {
+        let Some(form) = self.sell_form.as_mut() else {
+            return;
+        };
+        let mut submit = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("inventory-sell-order")).show(ctx, |ui| {
+            ui.heading(format!("Sell {}", form.item_name));
+            ui.add_space(4.0);
+            egui::Grid::new("inventory-sell-form")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Price");
+                    ui.add(
+                        egui::DragValue::new(&mut form.platinum)
+                            .range(1..=MAX_PLATINUM)
+                            .suffix("p"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Quantity");
+                    ui.add(egui::DragValue::new(&mut form.quantity).range(1..=MAX_QUANTITY));
+                    ui.end_row();
+
+                    ui.label("Visible");
+                    ui.checkbox(&mut form.visible, "")
+                        .on_hover_text("Hidden orders are only shown to you");
+                    ui.end_row();
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                submit = ui.button("Create order").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+
+        if submit {
+            self.market
+                .send(ctx, MarketCommand::CreateOrder(form.request()));
+        }
+        if submit || cancel || modal.should_close() {
+            self.sell_form = None;
         }
     }
 
@@ -433,6 +617,9 @@ fn draw_set_detail(
     ui: &mut egui::Ui,
     set: &PrimeSet,
     inventory: &Inventory,
+    market: &MarketInfo,
+    sell_form: &mut Option<SellForm>,
+    refresh_prices: &mut bool,
     changes: &mut Vec<Change>,
 ) {
     let (complete, total) = inventory.set_progress(set);
@@ -450,21 +637,41 @@ fn draw_set_detail(
         if set.vaulted {
             ui.weak("vaulted");
         }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Live:");
+        live_price_label(ui, market.price(&set.name));
+        if ui
+            .small_button("Reload")
+            .on_hover_text("Reload the live prices of this set and its parts")
+            .clicked()
+        {
+            *refresh_prices = true;
+        }
         market_link(ui, &set.name);
+        if sell_button(ui, market) {
+            *sell_form = Some(SellForm::new(&set.name, set.platinum.unwrap_or(1.0), 1));
+        }
+        if let Some(listing) = market.listing(&set.name) {
+            ui.weak(listing);
+        }
     });
     ui.add(egui::ProgressBar::new(progress_fraction(complete, total)));
     ui.separator();
 
     egui::Grid::new(("inventory-parts", &set.name))
         .striped(true)
-        .num_columns(6)
+        .num_columns(7)
         .show(ui, |ui| {
             ui.strong("Part");
             ui.strong("Owned");
-            ui.strong("Plat");
+            ui.strong("Plat")
+                .on_hover_text("Average price from the WFinfo price data");
+            ui.strong("Live")
+                .on_hover_text("Lowest sell / highest buy offer on warframe.market right now");
             ui.strong("Ducats");
             ui.strong("");
-            ui.strong("");
+            ui.strong("warframe.market");
             ui.end_row();
 
             for part in &set.parts {
@@ -497,16 +704,50 @@ fn draw_set_detail(
                 });
 
                 ui.label(format!("{:.0}", part.platinum));
+                live_price_label(ui, market.price(&part.drop_name));
                 ui.label(part.ducats.to_string());
                 if part.vaulted {
                     ui.weak("vaulted");
                 } else {
                     ui.label("");
                 }
-                market_link(ui, &part.drop_name);
+                ui.horizontal(|ui| {
+                    market_link(ui, &part.drop_name);
+                    if sell_button(ui, market) {
+                        *sell_form = Some(SellForm::new(&part.drop_name, part.platinum, owned));
+                    }
+                    if let Some(listing) = market.listing(&part.drop_name) {
+                        ui.weak(listing);
+                    }
+                });
                 ui.end_row();
             }
         });
+
+    if let Some(message) = &market.message {
+        ui.separator();
+        if message.is_error {
+            ui.colored_label(ui.visuals().error_fg_color, &message.text);
+        } else {
+            ui.weak(&message.text);
+        }
+    }
+}
+
+/// Returns true when the user wants to sell the item.
+fn sell_button(ui: &mut egui::Ui, market: &MarketInfo) -> bool {
+    let response = ui.add_enabled(market.signed_in, egui::Button::new("Sell").small());
+    if market.signed_in {
+        response
+            .on_hover_text("Create a sell order on warframe.market")
+            .clicked()
+    } else {
+        response.on_disabled_hover_text(
+            "Creating orders needs a warframe.market sign-in, which isn't available for \
+             third-party apps yet. Use the Market link to sell on the website.",
+        );
+        false
+    }
 }
 
 /// Returns true when the checkbox was toggled.
@@ -537,19 +778,7 @@ fn progress_fraction(complete: usize, total: usize) -> f32 {
 
 fn market_link(ui: &mut egui::Ui, item_name: &str) {
     ui.hyperlink_to("Market", market_url(item_name))
-        .on_hover_text("Open on warframe.market to place a sell order");
-}
-
-/// The warframe.market page of an item, e.g. "Titania Prime Set" →
-/// `https://warframe.market/items/titania_prime_set`.
-fn market_url(item_name: &str) -> String {
-    let cleaned: String = item_name
-        .to_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, '\'' | '&' | '(' | ')'))
-        .collect();
-    let slug = cleaned.split_whitespace().collect::<Vec<_>>().join("_");
-    format!("{MARKET_ITEM_URL}{slug}")
+        .on_hover_text("Open the item on warframe.market");
 }
 
 #[cfg(test)]
@@ -627,18 +856,16 @@ mod tests {
     }
 
     #[test]
-    fn market_url_uses_warframe_market_slugs() {
-        assert_eq!(
-            market_url("Titania Prime Set"),
-            "https://warframe.market/items/titania_prime_set"
-        );
-        assert_eq!(
-            market_url("Titania Prime Systems Blueprint"),
-            "https://warframe.market/items/titania_prime_systems_blueprint"
-        );
-        assert_eq!(
-            market_url("Akjagara Prime Receiver"),
-            "https://warframe.market/items/akjagara_prime_receiver"
-        );
+    fn sell_form_starts_at_rounded_price_and_valid_quantity() {
+        let form = SellForm::new("Titania Prime Set", 64.2, 0);
+        assert_eq!(form.platinum, 65);
+        assert_eq!(form.quantity, 1);
+        assert!(form.visible);
+
+        let request = SellForm::new("Titania Prime Systems Blueprint", 0.0, 3).request();
+        assert_eq!(request.slug, "titania_prime_systems_blueprint");
+        assert_eq!(request.platinum, 1);
+        assert_eq!(request.quantity, 3);
+        assert_eq!(request.order_type, OrderType::Sell);
     }
 }

@@ -4,6 +4,7 @@ pub mod config;
 pub mod database;
 pub mod error;
 pub mod inventory;
+pub mod market;
 pub mod models;
 pub mod ocr;
 pub mod snapit;

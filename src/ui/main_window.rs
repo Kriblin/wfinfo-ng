@@ -14,9 +14,11 @@ use crate::{
     capture::source::find_window_by_title,
     config::CaptureMode,
     database::Database,
+    market::MarketHandle,
     theme::Theme,
     ui::{
         inventory::InventoryApp,
+        market::MarketApp,
         overlay::{OverlayState, Reward, draw_overlay, draw_reward_list, refresh_ownership},
         settings::SettingsApp,
         snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
@@ -46,6 +48,8 @@ pub struct MainApp {
     ownership_revision: u64,
     inventory_open: Arc<AtomicBool>,
     inventory_app: Arc<Mutex<InventoryApp>>,
+    market_open: Arc<AtomicBool>,
+    market_app: Arc<Mutex<MarketApp>>,
     snapit_receiver: Option<mpsc::Receiver<SnapCapture>>,
     snapit_open: Arc<AtomicBool>,
     snapit_app: Arc<Mutex<SnapItApp>>,
@@ -90,6 +94,8 @@ impl MainApp {
             window_capture_state.set_found("Primary Monitor".to_string());
         }
 
+        let market = MarketHandle::spawn();
+
         Self {
             overlay_state: OverlayState::new(),
             last_capture_state: LastCaptureState::default(),
@@ -106,7 +112,10 @@ impl MainApp {
             inventory_app: Arc::new(Mutex::new(InventoryApp::new(
                 database.clone(),
                 inventory.clone(),
+                market.clone(),
             ))),
+            market_open: Arc::new(AtomicBool::new(false)),
+            market_app: Arc::new(Mutex::new(MarketApp::new(market))),
             ownership_revision: inventory.revision(),
             snapit_receiver: None,
             snapit_open: Arc::new(AtomicBool::new(false)),
@@ -244,6 +253,13 @@ impl eframe::App for MainApp {
                     if ui.button("Settings").clicked() {
                         self.ui_state.open_settings();
                         self.settings_open.store(true, Ordering::SeqCst);
+                    }
+                    if ui
+                        .button("Market")
+                        .on_hover_text("Your warframe.market orders")
+                        .clicked()
+                    {
+                        self.market_open.store(true, Ordering::SeqCst);
                     }
                     if ui.button("Inventory").clicked() {
                         self.inventory_open.store(true, Ordering::SeqCst);
@@ -385,6 +401,41 @@ impl eframe::App for MainApp {
                                     ui.colored_label(
                                         egui::Color32::RED,
                                         "Inventory UI state is unavailable",
+                                    );
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+
+            if self.market_open.load(Ordering::SeqCst) {
+                let market_open = self.market_open.clone();
+                let market_app = self.market_app.clone();
+                let market_builder = egui::ViewportBuilder::default()
+                    .with_title("WFinfo-rs Market")
+                    .with_inner_size([820.0, 560.0]);
+
+                ui.ctx().show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("wfinfo-market"),
+                    market_builder,
+                    move |viewport_ui, _class| {
+                        if viewport_ui
+                            .ctx()
+                            .input(|input| input.viewport().close_requested())
+                        {
+                            market_open.store(false, Ordering::SeqCst);
+                            viewport_ui.ctx().request_repaint();
+                            return;
+                        }
+
+                        egui::CentralPanel::default().show(viewport_ui, |ui| {
+                            match market_app.lock() {
+                                Ok(mut market_app) => market_app.ui(ui),
+                                Err(_) => {
+                                    ui.colored_label(
+                                        egui::Color32::RED,
+                                        "Market UI state is unavailable",
                                     );
                                 }
                             }
