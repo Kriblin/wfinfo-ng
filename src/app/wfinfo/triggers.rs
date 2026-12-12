@@ -1,26 +1,128 @@
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    path::PathBuf,
-    sync::mpsc,
+    io::{self, BufRead, BufReader, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, sleep},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use log::{debug, error, info};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
-pub(super) fn log_watcher(path: PathBuf, event_sender: mpsc::Sender<()>, capture_delay_ms: u64) {
+/// Log lines that mean a relic reward screen is shown. One screen writes several of them.
+const OPEN_MARKERS: [&str; 3] = [
+    "Created /Lotus/Interface/ProjectionRewardChoice.swf",
+    "Got rewards",
+    "Pause countdown done",
+];
+/// Log line written when the reward screen closes.
+const CLOSE_MARKER: &str = "Relic reward screen shut down";
+/// Fallback for a missing close line. The selection countdown itself is 15 s.
+const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What started a capture.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum CaptureTrigger {
+    /// A reward screen was found in the game log.
+    Automatic,
+    /// The hotkey was pressed.
+    Manual,
+}
+
+/// Whether a reward screen is open, according to the game log. Shared with the capture thread,
+/// which uses it to decide whether a capture without rewards is worth retrying.
+#[derive(Clone, Debug, Default)]
+pub(super) struct RewardScreenState(Arc<AtomicBool>);
+
+impl RewardScreenState {
+    pub(super) fn is_open(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn set_open(&self, open: bool) {
+        self.0.store(open, Ordering::SeqCst);
+    }
+}
+
+/// Makes sure one reward screen starts only one capture.
+#[derive(Debug, Default)]
+struct RewardScreenTracker {
+    open_since: Option<Instant>,
+    state: RewardScreenState,
+}
+
+impl RewardScreenTracker {
+    /// Returns true if this line should start a capture.
+    fn on_line(&mut self, line: &str, now: Instant) -> bool {
+        if line.contains(CLOSE_MARKER) {
+            self.open_since = None;
+            self.state.set_open(false);
+            return false;
+        }
+        if !OPEN_MARKERS.iter().any(|marker| line.contains(marker)) {
+            return false;
+        }
+
+        let already_open = self
+            .open_since
+            .is_some_and(|since| now.saturating_duration_since(since) < SCREEN_TIMEOUT);
+        if already_open {
+            debug!("Reward screen already being handled, ignoring: {line}");
+            return false;
+        }
+        self.open_since = Some(now);
+        self.state.set_open(true);
+        true
+    }
+}
+
+/// Reads the complete lines after `position`.
+///
+/// Returns the lines and the position after the last complete line. A partial last line is
+/// left for the next call, so a line written in two parts is not read as two broken halves.
+/// If the file got shorter (the game started a new log), reading starts over from the beginning.
+fn read_new_lines(path: &Path, position: u64) -> io::Result<(Vec<String>, u64)> {
+    let mut file = File::open(path)?;
+    let position = if file.metadata()?.len() < position {
+        info!("{} was truncated, reading from the start", path.display());
+        0
+    } else {
+        position
+    };
+    file.seek(SeekFrom::Start(position))?;
+
+    let mut reader = BufReader::new(file);
+    let mut lines = Vec::new();
+    let mut consumed = position;
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        let read = reader.read_until(b'\n', &mut buffer)?;
+        if read == 0 || buffer.last() != Some(&b'\n') {
+            break;
+        }
+        consumed += read as u64;
+        let line = String::from_utf8_lossy(&buffer);
+        lines.push(line.trim_end_matches(['\n', '\r']).to_string());
+    }
+    Ok((lines, consumed))
+}
+
+pub(super) fn log_watcher(
+    path: PathBuf,
+    event_sender: mpsc::Sender<CaptureTrigger>,
+    capture_delay_ms: u64,
+    screen_state: RewardScreenState,
+) {
     debug!("Path: {}", path.display());
-    let mut position = match File::open(&path) {
-        Ok(mut file) => match file.seek(SeekFrom::End(0)) {
-            Ok(position) => position,
-            Err(err) => {
-                error!("Failed to seek to end of file {}: {}", path.display(), err);
-                return;
-            }
-        },
+    let mut position = match File::open(&path).and_then(|mut file| file.seek(SeekFrom::End(0))) {
+        Ok(position) => position,
         Err(err) => {
             error!("Failed to open file {}: {}", path.display(), err);
             return;
@@ -46,66 +148,48 @@ pub(super) fn log_watcher(path: PathBuf, event_sender: mpsc::Sender<()>, capture
             return;
         }
 
+        let mut tracker = RewardScreenTracker {
+            open_since: None,
+            state: screen_state,
+        };
         loop {
             match receiver.recv() {
                 Ok(Err(err)) => {
                     error!("File watcher error for {}: {}", path.display(), err);
                 }
                 Ok(Ok(event)) => {
-                    if event.kind.is_modify() {
-                        let mut file = match File::open(&path) {
-                            Ok(file) => file,
-                            Err(err) => {
-                                error!("Failed to open file {}: {}", path.display(), err);
-                                continue;
-                            }
-                        };
+                    if !event.kind.is_modify() {
+                        continue;
+                    }
 
-                        if let Err(err) = file.seek(SeekFrom::Start(position)) {
-                            error!(
-                                "Failed to seek to position {} in file {}: {}",
-                                position,
-                                path.display(),
-                                err
-                            );
+                    let lines = match read_new_lines(&path, position) {
+                        Ok((lines, new_position)) => {
+                            position = new_position;
+                            lines
+                        }
+                        Err(err) => {
+                            error!("Failed to read {}: {}", path.display(), err);
                             continue;
                         }
+                    };
 
-                        let mut reward_screen_detected = false;
-                        let reader = BufReader::new(file.by_ref());
-                        for line in reader.lines() {
-                            let line = match line {
-                                Ok(line) => line,
-                                Err(err) => {
-                                    error!("Error reading line: {}", err);
-                                    continue;
-                                }
-                            };
-                            if line.contains("Pause countdown done")
-                                || line.contains("Got rewards")
-                                || line
-                                    .contains("Created /Lotus/Interface/ProjectionRewardChoice.swf")
-                            {
-                                reward_screen_detected = true;
-                            }
-                        }
+                    let now = Instant::now();
+                    let mut triggered = false;
+                    for line in &lines {
+                        triggered |= tracker.on_line(line, now);
+                    }
+                    debug!("Log position: {}", position);
 
-                        if reward_screen_detected {
-                            info!("Detected, waiting for {} ms...", capture_delay_ms);
+                    if triggered {
+                        info!("Detected, waiting for {} ms...", capture_delay_ms);
+                        let event_sender = event_sender.clone();
+                        // Wait in a separate thread so the watcher keeps reading the log.
+                        thread::spawn(move || {
                             sleep(Duration::from_millis(capture_delay_ms));
-                            if let Err(err) = event_sender.send(()) {
+                            if let Err(err) = event_sender.send(CaptureTrigger::Automatic) {
                                 error!("Failed to send event: {}", err);
                             }
-                        }
-
-                        position = match file.metadata() {
-                            Ok(metadata) => metadata.len(),
-                            Err(err) => {
-                                error!("Failed to get file metadata: {}", err);
-                                continue;
-                            }
-                        };
-                        debug!("Log position: {}", position);
+                        });
                     }
                 }
                 Err(err) => {
@@ -117,7 +201,7 @@ pub(super) fn log_watcher(path: PathBuf, event_sender: mpsc::Sender<()>, capture
     });
 }
 
-pub(super) fn hotkey_watcher(hotkey: HotKey, event_sender: mpsc::Sender<()>) {
+pub(super) fn hotkey_watcher(hotkey: HotKey, event_sender: mpsc::Sender<CaptureTrigger>) {
     debug!("Watching hotkey: {hotkey:?}");
     thread::spawn(move || {
         let manager = match GlobalHotKeyManager::new() {
@@ -136,10 +220,148 @@ pub(super) fn hotkey_watcher(hotkey: HotKey, event_sender: mpsc::Sender<()>) {
         while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
             debug!("Hotkey event: {:?}", event);
             if event.state == HotKeyState::Pressed
-                && let Err(err) = event_sender.send(())
+                && let Err(err) = event_sender.send(CaptureTrigger::Manual)
             {
                 error!("Failed to send event: {}", err);
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::{self, OpenOptions},
+        io::Write,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use super::*;
+
+    const CREATED: &str = "781.183 Sys [Info]: Created /Lotus/Interface/ProjectionRewardChoice.swf";
+    const GOT_REWARDS: &str = "781.586 Script [Info]: ProjectionRewardChoice.lua: Got rewards";
+    const COUNTDOWN_DONE: &str =
+        "796.587 Script [Info]: ProjectionRewardChoice.lua: Selection countdown done";
+    const SHUT_DOWN: &str =
+        "796.587 Script [Info]: ProjectionRewardChoice.lua: Relic reward screen shut down";
+
+    fn triggers(tracker: &mut RewardScreenTracker, lines: &[&str], now: Instant) -> usize {
+        lines
+            .iter()
+            .filter(|line| tracker.on_line(line, now))
+            .count()
+    }
+
+    #[test]
+    fn one_reward_screen_triggers_once() {
+        let mut tracker = RewardScreenTracker::default();
+        let start = Instant::now();
+
+        assert_eq!(triggers(&mut tracker, &[CREATED], start), 1);
+        // The rest of the screen arrives in a late batch, 15 s later.
+        let late = start + Duration::from_secs(15);
+        assert_eq!(
+            triggers(
+                &mut tracker,
+                &[GOT_REWARDS, COUNTDOWN_DONE, SHUT_DOWN],
+                late
+            ),
+            0
+        );
+
+        // The next screen triggers again.
+        let next = late + Duration::from_secs(60);
+        assert_eq!(triggers(&mut tracker, &[CREATED, GOT_REWARDS], next), 1);
+    }
+
+    #[test]
+    fn shared_state_follows_the_screen() {
+        let mut tracker = RewardScreenTracker::default();
+        let state = tracker.state.clone();
+        let now = Instant::now();
+        assert!(!state.is_open());
+
+        tracker.on_line(CREATED, now);
+        assert!(state.is_open());
+
+        tracker.on_line(SHUT_DOWN, now);
+        assert!(!state.is_open());
+    }
+
+    #[test]
+    fn open_screen_times_out_without_close_line() {
+        let mut tracker = RewardScreenTracker::default();
+        let start = Instant::now();
+
+        assert!(tracker.on_line(CREATED, start));
+        assert!(!tracker.on_line(GOT_REWARDS, start + Duration::from_secs(15)));
+        assert!(tracker.on_line(GOT_REWARDS, start + Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn unrelated_lines_do_not_trigger() {
+        let mut tracker = RewardScreenTracker::default();
+        let now = Instant::now();
+        assert!(!tracker.on_line(
+            "781.179 Sys [Info]: Created /Lotus/Interface/ProjectionsCountdown.swf",
+            now
+        ));
+        assert!(!tracker.on_line(COUNTDOWN_DONE, now));
+        assert!(tracker.open_since.is_none());
+    }
+
+    fn temp_log() -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wfinfo-triggers-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("EE.log")
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn reads_only_complete_lines() {
+        let path = temp_log();
+        append(&path, "first\r\nsecond\nthi");
+
+        let (lines, position) = read_new_lines(&path, 0).unwrap();
+        assert_eq!(lines, ["first", "second"]);
+        assert_eq!(position, "first\r\nsecond\n".len() as u64);
+
+        // The partial line is completed by a later write.
+        append(&path, "rd\nfourth\n");
+        let (lines, position) = read_new_lines(&path, position).unwrap();
+        assert_eq!(lines, ["third", "fourth"]);
+        assert_eq!(position, fs::metadata(&path).unwrap().len());
+
+        let (lines, same_position) = read_new_lines(&path, position).unwrap();
+        assert!(lines.is_empty());
+        assert_eq!(same_position, position);
+    }
+
+    #[test]
+    fn truncated_log_is_read_from_start() {
+        let path = temp_log();
+        append(&path, "old line one\nold line two\n");
+        let (_, position) = read_new_lines(&path, 0).unwrap();
+
+        fs::write(&path, "new\n").unwrap();
+        let (lines, new_position) = read_new_lines(&path, position).unwrap();
+        assert_eq!(lines, ["new"]);
+        assert_eq!(new_position, 4);
+    }
 }
