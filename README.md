@@ -7,7 +7,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 ## Features
 
 - **Relic Reward Detection**: Automatically detects when you are on a reward screen by monitoring `EE.log`.
-- **OCR Integration**: Uses Kreuzberg Tesseract to read item names from screenshots.
+- **OCR Integration**: Uses Xberg Tesseract to read item names from screenshots.
 - **Value Lookup**: Displays platinum and ducat values for each detected item.
 - **Transparent Overlay**: Real-time overlay showing reward values directly over the game window.
 - **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `ability-timer` key listener (`rdev`) currently require X11 (or XWayland).
@@ -19,7 +19,7 @@ WFinfo-ng helps you determine the value of relic rewards in real-time by capturi
 To build and run WFinfo-ng, you need the following system dependencies:
 
 - **Rust**: Edition 2024 (stable recommended). Install via [rustup.rs](https://rustup.rs).
-- **Kreuzberg Tesseract OCR**: Required for OCR processing. Ensure English language data (`tessdata/eng.traineddata`) is installed.
+- **Xberg Tesseract OCR**: Required for OCR processing. Ensure English language data (`tessdata/eng.traineddata`) is installed.
 - **libxrandr**: Required for X11 screenshot capturing.
 - **curl**: Optional; only needed if you use the helper scripts to download Tesseract OCR language data.
 
@@ -96,7 +96,7 @@ WFinfo-ng uses a TOML configuration file located at `~/.config/wfinfo-ng/config.
 
 - `src/lib.rs`: Core library defining modules for database, OCR, and models.
 - `src/bin/main.rs`: Main entry point for the `wfinfo` binary (CLI + Overlay).
-- `src/ocr/`: Kreuzberg Tesseract OCR integration and image preprocessing.
+- `src/ocr/`: Xberg Tesseract OCR integration and image preprocessing.
 - `src/database/`: Database loading and fuzzy item searching logic.
 - `src/ui/`: Egui-based main window, settings UI and the transparent overlay HUD.
 - `src/theme/`: Detection logic for different Warframe UI color themes.

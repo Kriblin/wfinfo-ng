@@ -218,10 +218,10 @@ mod test {
     use crate::ocr::{detect_theme, get_tessdata_path};
     use image::ImageReader;
     use indexmap::IndexMap;
-    use kreuzberg_tesseract::TesseractAPI as Tesseract;
     use rayon::prelude::*;
     use std::collections::BTreeMap;
     use std::fs::read_to_string;
+    use xberg_tesseract::TesseractAPI as Tesseract;
 
     use super::*;
 

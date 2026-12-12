@@ -50,10 +50,7 @@ serde = { version = "1.0.230", features = ["serde_derive"] }
 serde-aux = "4.7.0"
 serde_json = "1.0"
 toml = "1.2"
-# NOTE: kreuzberg-tesseract 4.10.x build script does not compile against zip 9.x.
-# zip is pinned to 8.1.0 in Cargo.lock (`cargo update -p zip --precise 8.1.0`);
-# re-apply after `cargo update` until upstream fixes it.
-kreuzberg-tesseract = "4.9"
+xberg-tesseract = "1.5"
 thiserror = "2.0"
 xcap = "0.10"
 chrono = "0.4"
