@@ -85,7 +85,9 @@ pub struct Order {
     #[serde(default)]
     pub subtype: Option<String>,
     pub visible: bool,
-    pub item_id: String,
+    /// Optional in the docs ("contextual"), so a missing id must not fail the whole list.
+    #[serde(default)]
+    pub item_id: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -157,7 +159,8 @@ pub struct TopOrders {
 }
 
 impl TopOrders {
-    /// The lowest asking price.
+    /// The lowest asking price. The API ranks sell orders by platinum per trade; prime parts and
+    /// sets trade one at a time, so the lowest `platinum` is the lowest price per item.
     pub fn best_sell(&self) -> Option<u32> {
         self.sell.iter().map(|order| order.platinum).min()
     }
@@ -186,6 +189,125 @@ pub struct OrderUser {
     pub ingame_name: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+}
+
+/// Response of `GET /v1/items/{slug}/statistics`. The v1 API has no v2 envelope.
+#[derive(Debug, Deserialize)]
+pub struct ItemStatistics {
+    pub payload: ItemStatisticsPayload,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ItemStatisticsPayload {
+    pub statistics_closed: ClosedStatistics,
+}
+
+/// Statistics of completed trades.
+#[derive(Debug, Default, Deserialize)]
+pub struct ClosedStatistics {
+    /// One entry per day, oldest first.
+    #[serde(rename = "90days", default)]
+    pub days_90: Vec<DailyStatistic>,
+}
+
+/// Trade prices of one day.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DailyStatistic {
+    pub datetime: String,
+    #[serde(default)]
+    pub volume: u32,
+    pub min_price: f32,
+    pub max_price: f32,
+    pub avg_price: f32,
+    pub median: f32,
+    /// Only set for rankable items: one entry per rank and day.
+    #[serde(default)]
+    pub mod_rank: Option<u32>,
+}
+
+impl DailyStatistic {
+    /// `2026-12-12T00:00:00.000+00:00` → `2026-12-12`.
+    pub fn date(&self) -> &str {
+        self.datetime.get(..10).unwrap_or(&self.datetime)
+    }
+}
+
+/// The daily trade statistics of the last days, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PriceHistory {
+    pub days: Vec<DailyStatistic>,
+}
+
+/// Low, average, median and high over a [`PriceHistory`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PriceSummary {
+    pub low: f32,
+    /// Average price of all trades, weighted by each day's volume.
+    pub average: f32,
+    /// Median of the daily medians.
+    pub median: f32,
+    pub high: f32,
+    pub volume: u32,
+}
+
+impl PriceHistory {
+    /// The last `days` days of unranked trades.
+    pub fn from_statistics(statistics: ItemStatistics, days: usize) -> Self {
+        let mut entries: Vec<DailyStatistic> = statistics
+            .payload
+            .statistics_closed
+            .days_90
+            .into_iter()
+            .filter(|day| day.mod_rank.unwrap_or(0) == 0)
+            .collect();
+        let start = entries.len().saturating_sub(days);
+        Self {
+            days: entries.split_off(start),
+        }
+    }
+
+    pub fn summary(&self) -> Option<PriceSummary> {
+        if self.days.is_empty() {
+            return None;
+        }
+        let low = self
+            .days
+            .iter()
+            .map(|day| day.min_price)
+            .fold(f32::INFINITY, f32::min);
+        let high = self
+            .days
+            .iter()
+            .map(|day| day.max_price)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let volume: u32 = self.days.iter().map(|day| day.volume).sum();
+        let average = if volume > 0 {
+            self.days
+                .iter()
+                .map(|day| day.avg_price * day.volume as f32)
+                .sum::<f32>()
+                / volume as f32
+        } else {
+            self.days.iter().map(|day| day.avg_price).sum::<f32>() / self.days.len() as f32
+        };
+
+        let mut medians: Vec<f32> = self.days.iter().map(|day| day.median).collect();
+        medians.sort_by(f32::total_cmp);
+        let middle = medians.len() / 2;
+        let median = if medians.len().is_multiple_of(2) {
+            (medians[middle - 1] + medians[middle]) / 2.0
+        } else {
+            medians[middle]
+        };
+
+        Some(PriceSummary {
+            low,
+            average,
+            median,
+            high,
+            volume,
+        })
+    }
 }
 
 /// Body of `POST /v2/order`.
@@ -226,6 +348,8 @@ impl OrderPatch {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -318,6 +442,61 @@ mod tests {
         let empty = TopOrders::default();
         assert_eq!(empty.best_sell(), None);
         assert_eq!(empty.best_buy(), None);
+    }
+
+    fn day(date: &str, volume: u32, min: f32, max: f32, avg: f32, median: f32) -> Value {
+        serde_json::json!({
+            "datetime": format!("{date}T00:00:00.000+00:00"), "volume": volume,
+            "min_price": min, "max_price": max, "avg_price": avg, "median": median,
+            "open_price": avg, "closed_price": avg, "id": "x"
+        })
+    }
+
+    #[test]
+    fn price_history_keeps_last_days_and_summarizes() {
+        let mut days: Vec<Value> = (1..=9)
+            .map(|d| day(&format!("2026-12-{d:02}"), 1, 50.0, 60.0, 55.0, 55.0))
+            .collect();
+        // A ranked entry of an item with ranks is ignored.
+        let mut ranked = day("2026-12-09", 100, 1.0, 900.0, 500.0, 500.0);
+        ranked["mod_rank"] = serde_json::json!(10);
+        days.push(ranked);
+        days[8] = day("2026-12-09", 3, 40.0, 80.0, 63.0, 62.0);
+        let json = serde_json::json!({
+            "payload": { "statistics_closed": { "48hours": [], "90days": days } }
+        });
+
+        let statistics: ItemStatistics = serde_json::from_value(json).unwrap();
+        let history = PriceHistory::from_statistics(statistics, 7);
+        assert_eq!(history.days.len(), 7);
+        assert_eq!(history.days[0].date(), "2026-12-03");
+        assert_eq!(history.days[6].date(), "2026-12-09");
+
+        let summary = history.summary().unwrap();
+        assert_eq!(summary.low, 40.0);
+        assert_eq!(summary.high, 80.0);
+        assert_eq!(summary.volume, 9);
+        // (6 × 55 + 3 × 63) / 9
+        assert!((summary.average - 57.666_668).abs() < 0.001);
+        assert_eq!(summary.median, 55.0);
+
+        assert_eq!(PriceHistory::default().summary(), None);
+    }
+
+    #[test]
+    fn price_summary_median_of_even_day_count() {
+        let history = PriceHistory {
+            days: [10.0, 30.0, 20.0, 40.0]
+                .into_iter()
+                .map(|median| {
+                    serde_json::from_value(day("2026-12-01", 0, 1.0, 50.0, median, median)).unwrap()
+                })
+                .collect(),
+        };
+        let summary = history.summary().unwrap();
+        assert_eq!(summary.median, 25.0);
+        // No volume: plain mean of the daily averages.
+        assert_eq!(summary.average, 25.0);
     }
 
     #[test]

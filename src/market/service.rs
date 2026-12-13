@@ -4,7 +4,7 @@
 //! and keeps network calls off the UI thread.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, mpsc},
     thread,
     time::{Duration, Instant},
@@ -13,13 +13,19 @@ use std::{
 use eframe::egui;
 use log::warn;
 
+use crate::config::MarketPlatform;
+
 use super::{
     client::{MarketClient, MarketError},
-    models::{ItemSummary, NewOrder, Order, OrderPatch, OrderType, TopOrders},
+    models::{ItemSummary, NewOrder, Order, OrderPatch, OrderType, PriceHistory, TopOrders},
 };
 
-/// How long fetched prices are shown before they are requested again.
+/// How long fetched live prices are shown before they are requested again.
 pub const PRICE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+/// The history has one entry per day, so it changes slowly.
+pub const HISTORY_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// Days of trade history shown in the price graph.
+pub const HISTORY_DAYS: usize = 7;
 
 /// Third-party apps cannot sign in yet (warframe.market has not opened OAuth 2.0), so the status
 /// stays `SignedOut` and the order commands are not used until sign-in is added.
@@ -32,24 +38,83 @@ pub enum SignInStatus {
     },
 }
 
-/// Live prices of one item.
+/// Data of one item fetched in the background.
 #[derive(Clone, Debug, PartialEq)]
-pub enum PriceEntry {
+pub enum Fetched<T> {
     Loading,
-    Loaded { top: TopOrders, fetched_at: Instant },
+    Loaded { value: T, fetched_at: Instant },
     Failed { error: String, fetched_at: Instant },
 }
 
-impl PriceEntry {
-    /// Whether the entry should be requested again.
-    fn is_stale(&self, now: Instant) -> bool {
-        match self {
-            PriceEntry::Loading => false,
-            PriceEntry::Loaded { fetched_at, .. } | PriceEntry::Failed { fetched_at, .. } => {
-                now.duration_since(*fetched_at) >= PRICE_MAX_AGE
+/// Live top-order prices of one item.
+pub type PriceEntry = Fetched<TopOrders>;
+/// Trade history of one item.
+pub type HistoryEntry = Fetched<PriceHistory>;
+
+impl<T> Fetched<T> {
+    fn from_result(result: Result<T, MarketError>, what: &str, slug: &str) -> Self {
+        let fetched_at = Instant::now();
+        match result {
+            Ok(value) => Fetched::Loaded { value, fetched_at },
+            Err(err) => {
+                warn!("Could not load warframe.market {what} of {slug}: {err}");
+                Fetched::Failed {
+                    error: err.to_string(),
+                    fetched_at,
+                }
             }
         }
     }
+
+    /// Whether the entry should be requested again.
+    fn is_stale(&self, now: Instant, max_age: Duration) -> bool {
+        match self {
+            Fetched::Loading => false,
+            Fetched::Loaded { fetched_at, .. } | Fetched::Failed { fetched_at, .. } => {
+                now.duration_since(*fetched_at) >= max_age
+            }
+        }
+    }
+}
+
+/// True when `slug` is no longer shown. Its queued request is then dropped, and its `Loading`
+/// entry removed so the item is requested again when it is shown next time.
+fn release_unshown<T>(
+    shown: &HashSet<String>,
+    entries: &mut HashMap<String, Fetched<T>>,
+    slug: &str,
+) -> bool {
+    if shown.contains(slug) {
+        return false;
+    }
+    if matches!(entries.get(slug), Some(Fetched::Loading)) {
+        entries.remove(slug);
+    }
+    true
+}
+
+/// Marks the slugs whose entries are missing or older than `max_age` (or all with `force`) as
+/// loading and returns them. Entries that are loading are never requested twice.
+fn claim<T>(
+    entries: &mut HashMap<String, Fetched<T>>,
+    slugs: impl IntoIterator<Item = String>,
+    force: bool,
+    now: Instant,
+    max_age: Duration,
+) -> Vec<String> {
+    let mut claimed = Vec::new();
+    for slug in slugs {
+        let wanted = match entries.get(&slug) {
+            None => true,
+            Some(Fetched::Loading) => false,
+            Some(entry) => force || entry.is_stale(now, max_age),
+        };
+        if wanted && !claimed.contains(&slug) {
+            entries.insert(slug.clone(), Fetched::Loading);
+            claimed.push(slug);
+        }
+    }
+    claimed
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +146,12 @@ pub struct MarketState {
     pub orders: Vec<Order>,
     /// Live prices by item slug.
     prices: HashMap<String, PriceEntry>,
+    /// Trade history by item slug.
+    history: HashMap<String, HistoryEntry>,
+    /// Items whose prices / history are on screen. Queued requests for other items are dropped,
+    /// so clicking through many sets does not leave a backlog of requests nobody looks at.
+    shown_prices: HashSet<String>,
+    shown_history: HashSet<String>,
     /// Items by id, filled once per session.
     items: HashMap<String, ItemSummary>,
     /// Item ids by slug.
@@ -98,27 +169,8 @@ impl MarketState {
         self.prices.get(slug)
     }
 
-    /// Marks the slugs whose prices are missing or stale (or all with `force`) as loading and
-    /// returns them.
-    fn claim_price_requests(
-        &mut self,
-        slugs: impl IntoIterator<Item = String>,
-        force: bool,
-        now: Instant,
-    ) -> Vec<String> {
-        let mut claimed = Vec::new();
-        for slug in slugs {
-            let wanted = match self.prices.get(&slug) {
-                None => true,
-                Some(PriceEntry::Loading) => false,
-                Some(entry) => force || entry.is_stale(now),
-            };
-            if wanted && !claimed.contains(&slug) {
-                self.prices.insert(slug.clone(), PriceEntry::Loading);
-                claimed.push(slug);
-            }
-        }
-        claimed
+    pub fn history(&self, slug: &str) -> Option<&HistoryEntry> {
+        self.history.get(slug)
     }
 
     pub fn item(&self, item_id: &str) -> Option<&ItemSummary> {
@@ -127,15 +179,15 @@ impl MarketState {
 
     /// The item's English name, or its id while the item list is not loaded.
     pub fn item_name<'a>(&'a self, order: &'a Order) -> &'a str {
-        self.item(&order.item_id)
-            .map_or(order.item_id.as_str(), ItemSummary::name)
+        let item_id = order.item_id.as_deref().unwrap_or("unknown item");
+        self.item(item_id).map_or(item_id, ItemSummary::name)
     }
 
     /// The user's sell orders for the item with this slug.
     pub fn sell_orders_for(&self, slug: &str) -> impl Iterator<Item = &Order> {
         let item_id = self.item_ids.get(slug);
         self.orders.iter().filter(move |order| {
-            order.order_type == OrderType::Sell && Some(&order.item_id) == item_id
+            order.order_type == OrderType::Sell && order.item_id.as_ref() == item_id
         })
     }
 
@@ -177,6 +229,10 @@ pub enum MarketCommand {
     LoadPrices {
         slugs: Vec<String>,
     },
+    /// Fetches the trade history of these items. Send through [`MarketHandle::request_history`].
+    LoadHistory {
+        slugs: Vec<String>,
+    },
     SignOut,
     RefreshOrders,
     CreateOrder(OrderRequest),
@@ -199,13 +255,17 @@ pub struct MarketHandle {
 
 impl MarketHandle {
     /// Starts the worker thread. Nothing is requested until the first command.
-    pub fn spawn() -> Self {
+    /// Starts the worker. Prices and orders are those of `platform`, plus crossplay orders from
+    /// other platforms with `crossplay`.
+    pub fn spawn(platform: MarketPlatform, crossplay: bool) -> Self {
         let (sender, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(MarketState::default()));
         let repaint = Arc::new(Mutex::new(None));
         let worker = Worker {
             state: state.clone(),
             repaint: repaint.clone(),
+            platform,
+            crossplay,
         };
         thread::Builder::new()
             .name("warframe-market".to_string())
@@ -235,9 +295,39 @@ impl MarketHandle {
         slugs: impl IntoIterator<Item = String>,
         force: bool,
     ) {
-        let slugs = lock(&self.state).claim_price_requests(slugs, force, Instant::now());
-        if !slugs.is_empty() {
-            self.send(ctx, MarketCommand::LoadPrices { slugs });
+        let slugs: Vec<String> = slugs.into_iter().collect();
+        let claimed = {
+            let mut state = lock(&self.state);
+            state.shown_prices = slugs.iter().cloned().collect();
+            claim(
+                &mut state.prices,
+                slugs,
+                force,
+                Instant::now(),
+                PRICE_MAX_AGE,
+            )
+        };
+        if !claimed.is_empty() {
+            self.send(ctx, MarketCommand::LoadPrices { slugs: claimed });
+        }
+    }
+
+    /// Fetches the [`HISTORY_DAYS`]-day trade history of the item if it has none yet or it is
+    /// older than [`HISTORY_MAX_AGE`]. With `force`, fetches it again regardless of age.
+    pub fn request_history(&self, ctx: &egui::Context, slug: String, force: bool) {
+        let claimed = {
+            let mut state = lock(&self.state);
+            state.shown_history = HashSet::from([slug.clone()]);
+            claim(
+                &mut state.history,
+                [slug],
+                force,
+                Instant::now(),
+                HISTORY_MAX_AGE,
+            )
+        };
+        if !claimed.is_empty() {
+            self.send(ctx, MarketCommand::LoadHistory { slugs: claimed });
         }
     }
 
@@ -249,11 +339,13 @@ impl MarketHandle {
 struct Worker {
     state: Arc<Mutex<MarketState>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
+    platform: MarketPlatform,
+    crossplay: bool,
 }
 
 impl Worker {
     fn run(self, receiver: mpsc::Receiver<MarketCommand>) {
-        let mut client = match MarketClient::new() {
+        let mut client = match MarketClient::new(self.platform, self.crossplay) {
             Ok(client) => client,
             Err(err) => {
                 warn!("warframe.market client unavailable: {err}");
@@ -289,30 +381,36 @@ impl Worker {
         match command {
             MarketCommand::LoadPrices { slugs } => {
                 for slug in slugs {
-                    let entry = match client.top_orders(&slug) {
-                        Ok(top) => PriceEntry::Loaded {
-                            top,
-                            fetched_at: Instant::now(),
-                        },
-                        Err(err) => {
-                            warn!("Could not load warframe.market prices of {slug}: {err}");
-                            PriceEntry::Failed {
-                                error: err.to_string(),
-                                fetched_at: Instant::now(),
-                            }
-                        }
-                    };
+                    if self.with_state(|s| release_unshown(&s.shown_prices, &mut s.prices, &slug)) {
+                        continue;
+                    }
+                    let entry = Fetched::from_result(client.top_orders(&slug), "prices", &slug);
                     self.update(|state| {
                         state.prices.insert(slug, entry);
                     });
                 }
                 Ok(())
             }
-            MarketCommand::SignOut => {
-                // Signing out locally must work even when the server can't be reached.
-                if let Err(err) = client.sign_out() {
-                    warn!("Could not end the warframe.market session on the server: {err}");
+            MarketCommand::LoadHistory { slugs } => {
+                for slug in slugs {
+                    if self.with_state(|s| release_unshown(&s.shown_history, &mut s.history, &slug))
+                    {
+                        continue;
+                    }
+                    let entry = Fetched::from_result(
+                        client.price_history(&slug, HISTORY_DAYS),
+                        "price history",
+                        &slug,
+                    );
+                    self.update(|state| {
+                        state.history.insert(slug, entry);
+                    });
                 }
+                Ok(())
+            }
+            MarketCommand::SignOut => {
+                // Only forgets the token: the documented `/auth/signout` is for first-party
+                // clients. Ending the session on the server follows the OAuth docs once open.
                 client.set_token(None);
                 self.update(|state| {
                     state.signed_out();
@@ -406,6 +504,11 @@ impl Worker {
         Ok(())
     }
 
+    /// Changes the state without asking the UI to repaint.
+    fn with_state<R>(&self, change: impl FnOnce(&mut MarketState) -> R) -> R {
+        change(&mut lock(&self.state))
+    }
+
     fn read<R>(&self, read: impl FnOnce(&MarketState) -> R) -> R {
         read(&lock(&self.state))
     }
@@ -446,7 +549,7 @@ mod tests {
             rank: None,
             subtype: None,
             visible: true,
-            item_id: item_id.to_string(),
+            item_id: Some(item_id.to_string()),
             created_at: None,
             updated_at: None,
         }
@@ -478,36 +581,49 @@ mod tests {
     }
 
     #[test]
-    fn price_requests_skip_fresh_and_loading_entries() {
-        let mut state = MarketState::default();
+    fn requests_skip_fresh_and_loading_entries() {
+        let mut prices: HashMap<String, PriceEntry> = HashMap::new();
         let now = Instant::now();
         let slugs = || ["a".to_string(), "b".to_string(), "a".to_string()];
+        let claim_at = |prices: &mut HashMap<_, _>, force, at| {
+            claim(prices, slugs(), force, at, PRICE_MAX_AGE)
+        };
 
-        assert_eq!(state.claim_price_requests(slugs(), false, now), ["a", "b"]);
+        assert_eq!(claim_at(&mut prices, false, now), ["a", "b"]);
         // Both are loading now.
-        assert!(state.claim_price_requests(slugs(), true, now).is_empty());
+        assert!(claim_at(&mut prices, true, now).is_empty());
 
-        state.prices.insert(
+        prices.insert(
             "a".to_string(),
-            PriceEntry::Loaded {
-                top: TopOrders::default(),
+            Fetched::Loaded {
+                value: TopOrders::default(),
                 fetched_at: now,
             },
         );
-        assert!(state.claim_price_requests(slugs(), false, now).is_empty());
-        assert_eq!(
-            state.claim_price_requests(slugs(), false, now + PRICE_MAX_AGE),
-            ["a"]
-        );
+        assert!(claim_at(&mut prices, false, now).is_empty());
+        assert_eq!(claim_at(&mut prices, false, now + PRICE_MAX_AGE), ["a"]);
 
-        state.prices.insert(
+        prices.insert(
             "a".to_string(),
-            PriceEntry::Failed {
+            Fetched::Failed {
                 error: "offline".to_string(),
                 fetched_at: now,
             },
         );
-        assert_eq!(state.claim_price_requests(slugs(), true, now), ["a"]);
+        assert_eq!(claim_at(&mut prices, true, now), ["a"]);
+    }
+
+    #[test]
+    fn requests_for_items_no_longer_shown_are_dropped() {
+        let mut prices: HashMap<String, PriceEntry> = HashMap::new();
+        let shown = HashSet::from(["b".to_string()]);
+        prices.insert("a".to_string(), Fetched::Loading);
+        prices.insert("b".to_string(), Fetched::Loading);
+
+        assert!(release_unshown(&shown, &mut prices, "a"));
+        assert!(!prices.contains_key("a"), "requested again when shown");
+        assert!(!release_unshown(&shown, &mut prices, "b"));
+        assert!(matches!(prices.get("b"), Some(Fetched::Loading)));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use log::debug;
 
 use crate::{
     capture::source::find_window_by_title,
-    config::CaptureMode,
+    config::{CaptureMode, Config},
     database::Database,
     market::MarketHandle,
     theme::Theme,
@@ -85,16 +85,17 @@ impl MainApp {
         detection: DetectionState,
         window_title_state: WindowTitleState,
         window_capture_state: WindowCaptureState,
-        capture_mode: CaptureMode,
+        config: &Config,
         database: Arc<Database>,
         inventory: InventoryState,
     ) -> Self {
+        let capture_mode = config.capture_mode.clone();
         let window_title_input = window_title_state.get();
         if capture_mode == CaptureMode::Monitor {
             window_capture_state.set_found("Primary Monitor".to_string());
         }
 
-        let market = MarketHandle::spawn();
+        let market = MarketHandle::spawn(config.market_platform, config.market_crossplay);
 
         Self {
             overlay_state: OverlayState::new(),

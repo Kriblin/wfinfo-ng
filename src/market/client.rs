@@ -5,22 +5,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+use log::warn;
 use reqwest::{
     Method, StatusCode,
     blocking::{Client, RequestBuilder},
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::config::MarketPlatform;
+
 use super::models::{
-    ApiError, Envelope, ItemDetails, ItemSummary, NewOrder, Order, OrderPatch, TopOrders,
+    ApiError, Envelope, ItemDetails, ItemStatistics, ItemSummary, NewOrder, Order, OrderPatch,
+    PriceHistory, TopOrders,
 };
 
 /// Signing in is not available to third-party apps yet: `/auth/signin` is for first-party
 /// clients only, and OAuth 2.0 registration is not open. The authenticated calls below take a
 /// token from [`MarketClient::set_token`] once OAuth support is added.
 pub const API_BASE_URL: &str = "https://api.warframe.market/v2/";
+/// Item statistics come from the v1 API (`/v1/items/{slug}/statistics`), as v2 has no price
+/// history endpoint. Public and read-only.
+const STATISTICS_URL: &str = "https://api.warframe.market/v1/items/";
+/// warframe.market asks every client to identify itself with a name, version and contact.
+pub const USER_AGENT: &str = concat!(
+    "wfinfo-rs/",
+    env!("CARGO_PKG_VERSION"),
+    " (+",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);
+/// How long to send nothing after warframe.market answered 429 or 509.
+const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(10);
 /// The public limit is 3 requests per second.
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(350);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -43,11 +60,13 @@ pub enum MarketError {
     Parse(String),
 }
 
-/// Keeps requests at least `min_interval` apart.
+/// Keeps requests at least `min_interval` apart, and pauses them after the server asked the app
+/// to slow down.
 #[derive(Debug)]
 pub struct Throttle {
     min_interval: Duration,
     last: Option<Instant>,
+    paused_until: Option<Instant>,
 }
 
 impl Throttle {
@@ -55,14 +74,24 @@ impl Throttle {
         Self {
             min_interval,
             last: None,
+            paused_until: None,
         }
     }
 
     /// How long a request made at `now` has to wait.
     pub fn delay_at(&self, now: Instant) -> Duration {
-        self.last.map_or(Duration::ZERO, |last| {
+        let spacing = self.last.map_or(Duration::ZERO, |last| {
             self.min_interval.saturating_sub(now.duration_since(last))
-        })
+        });
+        let pause = self
+            .paused_until
+            .map_or(Duration::ZERO, |until| until.saturating_duration_since(now));
+        spacing.max(pause)
+    }
+
+    /// Sends no request before `now + pause`.
+    pub fn back_off(&mut self, now: Instant, pause: Duration) {
+        self.paused_until = Some(now + pause);
     }
 
     fn wait(&mut self) {
@@ -82,9 +111,12 @@ pub struct MarketClient {
 }
 
 impl MarketClient {
-    pub fn new() -> Result<Self, MarketError> {
+    /// Prices and orders depend on the platform; `crossplay` adds crossplay-compatible orders
+    /// from other platforms.
+    pub fn new(platform: MarketPlatform, crossplay: bool) -> Result<Self, MarketError> {
         let http = Client::builder()
-            .user_agent(concat!("wfinfo-rs/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
+            .default_headers(platform_headers(platform, crossplay))
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|err| MarketError::Transport(err.to_string()))?;
@@ -100,9 +132,42 @@ impl MarketClient {
         self.token = token;
     }
 
+    /// Pauses all requests for a while when the server says the app is sending too many.
+    fn note_status(&mut self, status: StatusCode) {
+        if matches!(status.as_u16(), 429 | 509) {
+            warn!("warframe.market is limiting requests; pausing for {RATE_LIMIT_PAUSE:?}");
+            self.throttle.back_off(Instant::now(), RATE_LIMIT_PAUSE);
+        }
+    }
+
     /// The best sell and buy orders of online users for an item. Needs no sign-in.
     pub fn top_orders(&mut self, slug: &str) -> Result<TopOrders, MarketError> {
         self.request(Method::GET, &format!("orders/item/{slug}/top"), None::<&()>)
+    }
+
+    /// Daily trade statistics of the last `days` days. Needs no sign-in.
+    pub fn price_history(&mut self, slug: &str, days: usize) -> Result<PriceHistory, MarketError> {
+        self.throttle.wait();
+        let url = format!("{STATISTICS_URL}{slug}/statistics");
+        let response = self
+            .http
+            .get(&url)
+            .header(ACCEPT, "application/json")
+            .send()
+            .map_err(|err| MarketError::Transport(err.to_string()))?;
+        let status = response.status();
+        self.note_status(status);
+        let text = response
+            .text()
+            .map_err(|err| MarketError::Transport(err.to_string()))?;
+        match status.as_u16() {
+            429 | 509 => return Err(MarketError::RateLimited),
+            _ if !status.is_success() => return Err(http_error(status, &text)),
+            _ => {}
+        }
+        let statistics: ItemStatistics =
+            serde_json::from_str(&text).map_err(|err| MarketError::Parse(err.to_string()))?;
+        Ok(PriceHistory::from_statistics(statistics, days))
     }
 
     /// All orders of the signed-in user, visible and hidden.
@@ -132,28 +197,6 @@ impl MarketClient {
             .map(|_| ())
     }
 
-    /// Ends the session on the server, so the token stops working. Answers with an empty body.
-    pub fn sign_out(&mut self) -> Result<(), MarketError> {
-        let Some(token) = self.token.clone() else {
-            return Ok(());
-        };
-        self.throttle.wait();
-        let response = self
-            .http
-            .post(format!("{}auth/signout", self.base_url))
-            .header(AUTHORIZATION, format!("Bearer {token}"))
-            .send()
-            .map_err(|err| MarketError::Transport(err.to_string()))?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let text = response
-            .text()
-            .map_err(|err| MarketError::Transport(err.to_string()))?;
-        parse_response::<Value>(status, &text).map(|_| ())
-    }
-
     fn request<T: DeserializeOwned>(
         &mut self,
         method: Method,
@@ -179,11 +222,22 @@ impl MarketClient {
             .send()
             .map_err(|err| MarketError::Transport(err.to_string()))?;
         let status = response.status();
+        self.note_status(status);
         let text = response
             .text()
             .map_err(|err| MarketError::Transport(err.to_string()))?;
         parse_response(status, &text)
     }
+}
+
+/// The global `Platform` and `Crossplay` headers. `Crossplay` is left out when false, its default.
+fn platform_headers(platform: MarketPlatform, crossplay: bool) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("Platform", HeaderValue::from_static(platform.api_value()));
+    if crossplay {
+        headers.insert("Crossplay", HeaderValue::from_static("true"));
+    }
+    headers
 }
 
 /// Turns an HTTP status and body into the envelope's data or a [`MarketError`].
@@ -247,6 +301,42 @@ mod tests {
             throttle.delay_at(start + Duration::from_millis(400)),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn throttle_pauses_after_rate_limit() {
+        let mut throttle = Throttle::new(Duration::from_millis(350));
+        let start = Instant::now();
+        throttle.last = Some(start);
+        throttle.back_off(start, Duration::from_secs(10));
+
+        // The pause outlasts the normal spacing.
+        assert_eq!(throttle.delay_at(start), Duration::from_secs(10));
+        assert_eq!(
+            throttle.delay_at(start + Duration::from_secs(4)),
+            Duration::from_secs(6)
+        );
+        assert_eq!(
+            throttle.delay_at(start + Duration::from_secs(10)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn platform_headers_follow_the_settings() {
+        let headers = platform_headers(MarketPlatform::Pc, false);
+        assert_eq!(headers.get("Platform").unwrap(), "pc");
+        assert!(headers.get("Crossplay").is_none());
+
+        let headers = platform_headers(MarketPlatform::Switch, true);
+        assert_eq!(headers.get("Platform").unwrap(), "switch");
+        assert_eq!(headers.get("Crossplay").unwrap(), "true");
+    }
+
+    #[test]
+    fn user_agent_names_the_app_and_its_repository() {
+        assert!(USER_AGENT.starts_with(concat!("wfinfo-rs/", env!("CARGO_PKG_VERSION"))));
+        assert!(USER_AGENT.ends_with("(+https://gitlab.com/kriblin-tools/wfinfo-rs)"));
     }
 
     #[test]

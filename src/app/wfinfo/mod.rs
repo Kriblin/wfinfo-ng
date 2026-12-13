@@ -293,7 +293,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
                 detection_state_ui,
                 window_title_ui,
                 window_capture_ui,
-                config_clone.capture_mode.clone(),
+                &config_clone,
                 db,
                 inventory,
             )

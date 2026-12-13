@@ -6,8 +6,8 @@ use crate::{
     database::{Database, PrimeSet},
     inventory::Inventory,
     market::{
-        MarketCommand, MarketHandle, OrderRequest, OrderType, PriceEntry, market_slug, market_url,
-        service::StatusMessage,
+        DailyStatistic, Fetched, HISTORY_DAYS, HistoryEntry, MarketCommand, MarketHandle,
+        OrderRequest, OrderType, PriceEntry, market_slug, market_url, service::StatusMessage,
     },
     models::item::EquipmentType,
     ui::state::InventoryState,
@@ -32,6 +32,19 @@ pub struct InventoryApp {
     selected: Option<String>,
     /// The sell order being filled in, if the form is open.
     sell_form: Option<SellForm>,
+    /// The item whose price history is shown, with the set it belongs to. The set itself when
+    /// unset or when another set is selected.
+    chart_item: Option<(String, String)>,
+}
+
+/// What the user asked for in the detail pane, handled after drawing it.
+#[derive(Debug, Default)]
+struct DetailActions {
+    reload_prices: bool,
+    /// Show the price history of this item.
+    chart: Option<String>,
+    /// Open the sell form.
+    sell: Option<SellForm>,
 }
 
 /// The form for a new sell order on warframe.market.
@@ -80,10 +93,12 @@ struct MarketInfo {
     listed: HashMap<String, String>,
     /// Live prices by item slug, for the items of the selected set.
     prices: HashMap<String, PriceEntry>,
+    /// Price history of the charted item.
+    history: Option<HistoryEntry>,
 }
 
 impl MarketInfo {
-    fn read(market: &MarketHandle, set: Option<&PrimeSet>) -> Self {
+    fn read(market: &MarketHandle, set: Option<&PrimeSet>, chart_slug: Option<&str>) -> Self {
         market.read(|state| {
             let mut listed = HashMap::new();
             let mut prices = HashMap::new();
@@ -104,6 +119,7 @@ impl MarketInfo {
                 message: state.message.clone(),
                 listed,
                 prices,
+                history: chart_slug.and_then(|slug| state.history(slug).cloned()),
             }
         })
     }
@@ -117,28 +133,191 @@ impl MarketInfo {
     }
 }
 
-/// "45p / 38p": the lowest sell and highest buy offer of online players.
-fn live_price_label(ui: &mut egui::Ui, entry: Option<&PriceEntry>) {
+/// "45p / 38p": the lowest sell and highest buy offer of online players. Highlighted when the
+/// item's history is charted; returns true when clicked to chart it.
+fn live_price_label(ui: &mut egui::Ui, entry: Option<&PriceEntry>, charted: bool) -> bool {
     const HOVER: &str = "Lowest sell offer / highest buy offer of players online on \
-                         warframe.market right now";
-    match entry {
-        None | Some(PriceEntry::Loading) => {
-            ui.spinner().on_hover_text("Loading live prices");
-        }
-        Some(PriceEntry::Failed { error, .. }) => {
-            ui.weak("unavailable").on_hover_text(error);
-        }
-        Some(PriceEntry::Loaded { top, .. }) => {
+                         warframe.market right now. Click to show the price history.";
+    let response = match entry {
+        None | Some(Fetched::Loading) => ui.spinner().on_hover_text("Loading live prices"),
+        Some(Fetched::Failed { error, .. }) => ui
+            .selectable_label(charted, egui::RichText::new("unavailable").weak())
+            .on_hover_text(error),
+        Some(Fetched::Loaded { value: top, .. }) => {
             let side =
                 |price: Option<u32>| price.map_or_else(|| "–".to_string(), |p| format!("{p}p"));
-            ui.label(format!(
-                "{} / {}",
-                side(top.best_sell()),
-                side(top.best_buy())
-            ))
-            .on_hover_text(HOVER);
+            ui.selectable_label(
+                charted,
+                format!("{} / {}", side(top.best_sell()), side(top.best_buy())),
+            )
+            .on_hover_text(HOVER)
         }
+    };
+    response.clicked()
+}
+
+fn format_price(price: f32) -> String {
+    format!("{price:.0}p")
+}
+
+/// The 7-day summary and graph of the charted item.
+fn draw_price_history(ui: &mut egui::Ui, item_name: &str, entry: Option<&HistoryEntry>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("Last {HISTORY_DAYS} days"));
+        ui.weak(item_name);
+    });
+    match entry {
+        None | Some(Fetched::Loading) => {
+            ui.spinner();
+        }
+        Some(Fetched::Failed { error, .. }) => {
+            ui.weak("Price history unavailable").on_hover_text(error);
+        }
+        Some(Fetched::Loaded { value: history, .. }) => match history.summary() {
+            None => {
+                ui.weak("No trades in this time.");
+            }
+            Some(summary) => {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, price) in [
+                        ("Low", summary.low),
+                        ("Avg", summary.average),
+                        ("Median", summary.median),
+                        ("High", summary.high),
+                    ] {
+                        ui.weak(label);
+                        ui.strong(format_price(price));
+                    }
+                    ui.weak(format!("· {} trades", summary.volume));
+                })
+                .response
+                .on_hover_text(
+                    "Completed trades on warframe.market. Avg is weighted by daily volume; \
+                     Median is the median of the daily medians.",
+                );
+                draw_price_chart(ui, &history.days);
+            }
+        },
     }
+}
+
+/// A small graph: the daily low–high range as bars, the median and average as lines.
+fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
+    const HEIGHT: f32 = 80.0;
+    const MAX_WIDTH: f32 = 420.0;
+    const PADDING: f32 = 8.0;
+    let Some(first) = days.first() else {
+        return;
+    };
+
+    let width = ui.available_width().clamp(120.0, MAX_WIDTH);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    painter.rect_filled(rect, 3.0, visuals.extreme_bg_color);
+
+    let low = days
+        .iter()
+        .map(|d| d.min_price)
+        .fold(first.min_price, f32::min);
+    let high = days
+        .iter()
+        .map(|d| d.max_price)
+        .fold(first.max_price, f32::max);
+    let span = (high - low).max(1.0);
+    // Leave room on the left for the axis labels.
+    let plot = egui::Rect::from_min_max(
+        rect.min + egui::vec2(PADDING + 28.0, PADDING),
+        rect.max - egui::vec2(PADDING, PADDING),
+    );
+    let x = |index: usize| {
+        if days.len() == 1 {
+            plot.center().x
+        } else {
+            plot.left() + plot.width() * index as f32 / (days.len() - 1) as f32
+        }
+    };
+    let y = |price: f32| plot.bottom() - (price - low) / span * plot.height();
+
+    let axis_font = egui::FontId::proportional(10.0);
+    let axis_color = visuals.weak_text_color();
+    for (price, anchor) in [
+        (high, egui::Align2::LEFT_TOP),
+        (low, egui::Align2::LEFT_BOTTOM),
+    ] {
+        let pos = egui::pos2(rect.left() + 4.0, y(price));
+        painter.text(
+            pos,
+            anchor,
+            format_price(price),
+            axis_font.clone(),
+            axis_color,
+        );
+    }
+
+    let range_color = visuals.widgets.inactive.bg_fill;
+    let average_color = visuals.warn_fg_color;
+    for (index, day) in days.iter().enumerate() {
+        painter.line_segment(
+            [
+                egui::pos2(x(index), y(day.min_price)),
+                egui::pos2(x(index), y(day.max_price)),
+            ],
+            egui::Stroke::new(5.0, range_color),
+        );
+    }
+    let line = |price: fn(&DailyStatistic) -> f32| -> Vec<egui::Pos2> {
+        days.iter()
+            .enumerate()
+            .map(|(index, day)| egui::pos2(x(index), y(price(day))))
+            .collect()
+    };
+    painter.add(egui::Shape::line(
+        line(|day| day.avg_price),
+        egui::Stroke::new(1.5, average_color),
+    ));
+    painter.add(egui::Shape::line(
+        line(|day| day.median),
+        egui::Stroke::new(2.0, READY_COLOR),
+    ));
+
+    if let Some(pointer) = response.hover_pos() {
+        let index = ((pointer.x - plot.left()) / plot.width() * (days.len() - 1) as f32)
+            .round()
+            .clamp(0.0, (days.len() - 1) as f32) as usize;
+        let day = &days[index];
+        painter.line_segment(
+            [
+                egui::pos2(x(index), plot.top()),
+                egui::pos2(x(index), plot.bottom()),
+            ],
+            egui::Stroke::new(1.0, axis_color),
+        );
+        response.on_hover_ui_at_pointer(|ui| {
+            ui.strong(day.date());
+            egui::Grid::new("price-chart-tooltip").show(ui, |ui| {
+                for (label, price) in [
+                    ("Low", day.min_price),
+                    ("Avg", day.avg_price),
+                    ("Median", day.median),
+                    ("High", day.max_price),
+                ] {
+                    ui.label(label);
+                    ui.label(format_price(price));
+                    ui.end_row();
+                }
+                ui.label("Trades");
+                ui.label(day.volume.to_string());
+                ui.end_row();
+            });
+        });
+    }
+
+    ui.horizontal(|ui| {
+        ui.colored_label(READY_COLOR, "— median");
+        ui.colored_label(average_color, "— average");
+        ui.colored_label(range_color, "▮ low–high");
+    });
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,6 +396,7 @@ impl InventoryApp {
             view: ViewMode::default(),
             selected: None,
             sell_form: None,
+            chart_item: None,
         }
     }
 
@@ -252,28 +432,45 @@ impl InventoryApp {
                             .selected
                             .as_deref()
                             .and_then(|name| database.sets().iter().find(|set| set.name == name));
-                        // Loads prices that are missing or stale; a no-op while they are fresh.
-                        if let Some(set) = selected {
+                        // The charted item: a part picked in this set, otherwise the set.
+                        let chart_name = selected.map(|set| match &self.chart_item {
+                            Some((chart_set, item)) if *chart_set == set.name => item.clone(),
+                            _ => set.name.clone(),
+                        });
+                        let chart_slug = chart_name.as_deref().map(market_slug);
+                        // Loads what is missing or stale; a no-op while it is fresh.
+                        if let (Some(set), Some(slug)) = (selected, &chart_slug) {
                             self.market.request_prices(ui.ctx(), set_slugs(set), false);
+                            self.market.request_history(ui.ctx(), slug.clone(), false);
                         }
-                        let market = MarketInfo::read(&self.market, selected);
-                        match selected {
-                            Some(set) => {
-                                let mut refresh_prices = false;
+                        let market =
+                            MarketInfo::read(&self.market, selected, chart_slug.as_deref());
+                        match (selected, chart_name) {
+                            (Some(set), Some(chart_name)) => {
+                                let mut actions = DetailActions::default();
                                 draw_set_detail(
                                     ui,
                                     set,
                                     &snapshot,
                                     &market,
-                                    &mut self.sell_form,
-                                    &mut refresh_prices,
+                                    &chart_name,
+                                    &mut actions,
                                     &mut changes,
                                 );
-                                if refresh_prices {
+                                if let Some(form) = actions.sell {
+                                    self.sell_form = Some(form);
+                                }
+                                if actions.reload_prices {
                                     self.market.request_prices(ui.ctx(), set_slugs(set), true);
+                                    if let Some(slug) = chart_slug {
+                                        self.market.request_history(ui.ctx(), slug, true);
+                                    }
+                                }
+                                if let Some(item) = actions.chart {
+                                    self.chart_item = Some((set.name.clone(), item));
                                 }
                             }
-                            None => {
+                            _ => {
                                 ui.weak("Select a set to see and edit its parts.");
                             }
                         }
@@ -618,8 +815,8 @@ fn draw_set_detail(
     set: &PrimeSet,
     inventory: &Inventory,
     market: &MarketInfo,
-    sell_form: &mut Option<SellForm>,
-    refresh_prices: &mut bool,
+    chart_name: &str,
+    actions: &mut DetailActions,
     changes: &mut Vec<Change>,
 ) {
     let (complete, total) = inventory.set_progress(set);
@@ -640,23 +837,27 @@ fn draw_set_detail(
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Live:");
-        live_price_label(ui, market.price(&set.name));
+        if live_price_label(ui, market.price(&set.name), chart_name == set.name) {
+            actions.chart = Some(set.name.clone());
+        }
         if ui
             .small_button("Reload")
-            .on_hover_text("Reload the live prices of this set and its parts")
+            .on_hover_text("Reload the live prices and the price history")
             .clicked()
         {
-            *refresh_prices = true;
+            actions.reload_prices = true;
         }
         market_link(ui, &set.name);
         if sell_button(ui, market) {
-            *sell_form = Some(SellForm::new(&set.name, set.platinum.unwrap_or(1.0), 1));
+            actions.sell = Some(SellForm::new(&set.name, set.platinum.unwrap_or(1.0), 1));
         }
         if let Some(listing) = market.listing(&set.name) {
             ui.weak(listing);
         }
     });
     ui.add(egui::ProgressBar::new(progress_fraction(complete, total)));
+    ui.separator();
+    draw_price_history(ui, chart_name, market.history.as_ref());
     ui.separator();
 
     egui::Grid::new(("inventory-parts", &set.name))
@@ -667,8 +868,10 @@ fn draw_set_detail(
             ui.strong("Owned");
             ui.strong("Plat")
                 .on_hover_text("Average price from the WFinfo price data");
-            ui.strong("Live")
-                .on_hover_text("Lowest sell / highest buy offer on warframe.market right now");
+            ui.strong("Live").on_hover_text(
+                "Lowest sell / highest buy offer on warframe.market right now. \
+                 Click a price to show that part's history.",
+            );
             ui.strong("Ducats");
             ui.strong("");
             ui.strong("warframe.market");
@@ -704,7 +907,13 @@ fn draw_set_detail(
                 });
 
                 ui.label(format!("{:.0}", part.platinum));
-                live_price_label(ui, market.price(&part.drop_name));
+                if live_price_label(
+                    ui,
+                    market.price(&part.drop_name),
+                    chart_name == part.drop_name,
+                ) {
+                    actions.chart = Some(part.drop_name.clone());
+                }
                 ui.label(part.ducats.to_string());
                 if part.vaulted {
                     ui.weak("vaulted");
@@ -714,7 +923,7 @@ fn draw_set_detail(
                 ui.horizontal(|ui| {
                     market_link(ui, &part.drop_name);
                     if sell_button(ui, market) {
-                        *sell_form = Some(SellForm::new(&part.drop_name, part.platinum, owned));
+                        actions.sell = Some(SellForm::new(&part.drop_name, part.platinum, owned));
                     }
                     if let Some(listing) = market.listing(&part.drop_name) {
                         ui.weak(listing);

@@ -10,9 +10,12 @@ pub mod models;
 pub mod service;
 
 pub use client::MarketError;
-pub use models::{Order, OrderPatch, OrderType, TopOrders};
+pub use models::{
+    DailyStatistic, Order, OrderPatch, OrderType, PriceHistory, PriceSummary, TopOrders,
+};
 pub use service::{
-    MarketCommand, MarketHandle, MarketState, OrderRequest, PRICE_MAX_AGE, PriceEntry, SignInStatus,
+    Fetched, HISTORY_DAYS, HISTORY_MAX_AGE, HistoryEntry, MarketCommand, MarketHandle, MarketState,
+    OrderRequest, PRICE_MAX_AGE, PriceEntry, SignInStatus,
 };
 
 const MARKET_ITEM_URL: &str = "https://warframe.market/items/";
