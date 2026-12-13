@@ -3,9 +3,11 @@ use log::debug;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use crate::{database::Database, inventory::Ownership, ui::state::InventoryState};
-
-pub(crate) const NEEDED_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
+use crate::{
+    database::Database,
+    inventory::Ownership,
+    ui::{state::InventoryState, theme::palette},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reward {
@@ -138,7 +140,7 @@ fn draw_ownership(ui: &mut egui::Ui, reward: &Reward, style: RewardListStyle) {
     match style {
         RewardListStyle::Overlay => {
             let color = if ownership.is_needed() {
-                NEEDED_COLOR
+                palette::CYAN
             } else {
                 egui::Color32::LIGHT_GRAY
             };

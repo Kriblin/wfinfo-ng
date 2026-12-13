@@ -204,6 +204,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         "WFinfo-rs",
         options,
         Box::new(move |cc| {
+            crate::ui::theme::install(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let detection_state_thread = detection_state.clone();
             let window_title_thread = window_title_state.clone();

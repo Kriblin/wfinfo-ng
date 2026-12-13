@@ -9,10 +9,7 @@ use crate::{
     database::Database,
     inventory::Inventory,
     snapit::SnapResult,
-    ui::{
-        overlay::{NEEDED_COLOR, ownership_text},
-        state::InventoryState,
-    },
+    ui::{overlay::ownership_text, state::InventoryState, theme::palette},
 };
 
 /// A Snap-it result together with where the screenshot was taken.
@@ -146,7 +143,7 @@ impl SnapItApp {
                             ui.label(item.ducats.to_string());
                             match snapshot.ownership(&self.database, &item.item_name) {
                                 Some(ownership) if ownership.is_needed() => {
-                                    ui.colored_label(NEEDED_COLOR, ownership_text(&ownership));
+                                    ui.colored_label(palette::CYAN, ownership_text(&ownership));
                                 }
                                 Some(ownership) => {
                                     ui.weak(ownership_text(&ownership));
@@ -230,7 +227,7 @@ pub fn draw_tile_labels(ui: &mut egui::Ui, labels: &[TileLabel]) {
     let painter = ui.painter();
     for label in labels {
         let color = if label.needed {
-            NEEDED_COLOR
+            palette::CYAN
         } else {
             egui::Color32::WHITE
         };

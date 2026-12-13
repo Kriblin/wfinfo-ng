@@ -22,6 +22,9 @@ for b in "${bins[@]}"; do
   strip "dist/${name}/${b}"
 done
 cp LICENSE README.md packaging/wfinfo-rs.desktop "dist/${name}/"
+# The embedded fonts are under the SIL Open Font License, which asks for its text to ship along.
+mkdir -p "dist/${name}/fonts"
+cp assets/fonts/*.txt "dist/${name}/fonts/"
 tar -C dist -czf "dist/${name}.tar.gz" "${name}"
 (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
 echo "dist/${name}.tar.gz"

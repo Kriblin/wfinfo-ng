@@ -5,3 +5,4 @@ pub mod overlay;
 pub mod settings;
 pub mod snapit;
 pub mod state;
+pub mod theme;

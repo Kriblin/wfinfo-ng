@@ -10,14 +10,13 @@ use crate::{
         OrderRequest, OrderType, PriceEntry, market_slug, market_url, service::StatusMessage,
     },
     models::item::EquipmentType,
-    ui::state::InventoryState,
+    ui::{state::InventoryState, theme::palette},
 };
 
 /// Width of one set card in the grid view, including its frame.
 const CARD_WIDTH: f32 = 230.0;
 /// Inner margin plus stroke on both sides of a card frame.
 const CARD_CHROME: f32 = 18.0;
-const READY_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
 const MAX_PLATINUM: u32 = 900_000;
 const MAX_QUANTITY: u32 = 9_999;
 
@@ -278,7 +277,7 @@ fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
     ));
     painter.add(egui::Shape::line(
         line(|day| day.median),
-        egui::Stroke::new(2.0, READY_COLOR),
+        egui::Stroke::new(2.0, palette::GOLD),
     ));
 
     if let Some(pointer) = response.hover_pos() {
@@ -314,7 +313,7 @@ fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
     }
 
     ui.horizontal(|ui| {
-        ui.colored_label(READY_COLOR, "— median");
+        ui.colored_label(palette::GOLD, "— median");
         ui.colored_label(average_color, "— average");
         ui.colored_label(range_color, "▮ low–high");
     });
@@ -732,7 +731,7 @@ fn draw_set_card(
                             ui.weak("vaulted");
                         }
                         if ready && !mastered {
-                            ui.colored_label(READY_COLOR, "Ready");
+                            ui.colored_label(palette::GREEN, "Ready");
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             market_link(ui, &set.name);
@@ -799,7 +798,7 @@ fn draw_set_list(
                 if mastered {
                     ui.weak("Mastered");
                 } else if ready {
-                    ui.colored_label(READY_COLOR, "Ready to build");
+                    ui.colored_label(palette::GREEN, "Ready to build");
                 } else {
                     ui.label("");
                 }
