@@ -10,14 +10,19 @@ use crate::{
         OrderRequest, OrderType, PriceEntry, market_slug, market_url, service::StatusMessage,
     },
     models::item::EquipmentType,
-    ui::state::InventoryState,
+    ui::{
+        state::InventoryState,
+        theme::{
+            self, Tone, palette,
+            widgets::{self, CardStyle},
+        },
+    },
 };
 
 /// Width of one set card in the grid view, including its frame.
 const CARD_WIDTH: f32 = 230.0;
-/// Inner margin plus stroke on both sides of a card frame.
-const CARD_CHROME: f32 = 18.0;
-const READY_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 200, 255);
+/// Inner margin on both sides of a card.
+const CARD_CHROME: f32 = 20.0;
 const MAX_PLATINUM: u32 = 900_000;
 const MAX_QUANTITY: u32 = 9_999;
 
@@ -148,7 +153,12 @@ fn live_price_label(ui: &mut egui::Ui, entry: Option<&PriceEntry>, charted: bool
                 |price: Option<u32>| price.map_or_else(|| "–".to_string(), |p| format!("{p}p"));
             ui.selectable_label(
                 charted,
-                format!("{} / {}", side(top.best_sell()), side(top.best_buy())),
+                egui::RichText::new(format!(
+                    "{} / {}",
+                    side(top.best_sell()),
+                    side(top.best_buy())
+                ))
+                .font(theme::mono(13.0)),
             )
             .on_hover_text(HOVER)
         }
@@ -162,10 +172,8 @@ fn format_price(price: f32) -> String {
 
 /// The 7-day summary and graph of the charted item.
 fn draw_price_history(ui: &mut egui::Ui, item_name: &str, entry: Option<&HistoryEntry>) {
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(format!("Last {HISTORY_DAYS} days"));
-        ui.weak(item_name);
-    });
+    widgets::section_label(ui, &format!("Last {HISTORY_DAYS} days"));
+    ui.label(egui::RichText::new(item_name).color(palette::MUTED));
     match entry {
         None | Some(Fetched::Loading) => {
             ui.spinner();
@@ -185,8 +193,16 @@ fn draw_price_history(ui: &mut egui::Ui, item_name: &str, entry: Option<&History
                         ("Median", summary.median),
                         ("High", summary.high),
                     ] {
-                        ui.weak(label);
-                        ui.strong(format_price(price));
+                        ui.label(egui::RichText::new(label).color(palette::MUTED));
+                        ui.label(
+                            egui::RichText::new(format_price(price))
+                                .font(theme::mono(13.0))
+                                .color(if label == "Median" {
+                                    palette::GOLD
+                                } else {
+                                    palette::TEXT
+                                }),
+                        );
                     }
                     ui.weak(format!("· {} trades", summary.volume));
                 })
@@ -239,7 +255,7 @@ fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
     };
     let y = |price: f32| plot.bottom() - (price - low) / span * plot.height();
 
-    let axis_font = egui::FontId::proportional(10.0);
+    let axis_font = theme::mono(10.0);
     let axis_color = visuals.weak_text_color();
     for (price, anchor) in [
         (high, egui::Align2::LEFT_TOP),
@@ -255,7 +271,7 @@ fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
         );
     }
 
-    let range_color = visuals.widgets.inactive.bg_fill;
+    let range_color = palette::HAIRLINE_STRONG;
     let average_color = visuals.warn_fg_color;
     for (index, day) in days.iter().enumerate() {
         painter.line_segment(
@@ -278,7 +294,7 @@ fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
     ));
     painter.add(egui::Shape::line(
         line(|day| day.median),
-        egui::Stroke::new(2.0, READY_COLOR),
+        egui::Stroke::new(2.0, palette::GOLD),
     ));
 
     if let Some(pointer) = response.hover_pos() {
@@ -314,7 +330,7 @@ fn draw_price_chart(ui: &mut egui::Ui, days: &[DailyStatistic]) {
     }
 
     ui.horizontal(|ui| {
-        ui.colored_label(READY_COLOR, "— median");
+        ui.colored_label(palette::GOLD, "— median");
         ui.colored_label(average_color, "— average");
         ui.colored_label(range_color, "▮ low–high");
     });
@@ -405,24 +421,24 @@ impl InventoryApp {
         let database = self.database.clone();
         let mut changes = Vec::new();
 
-        ui.heading("Prime Inventory");
-        if let Some(path) = self.inventory.path() {
-            ui.weak(format!("Saved to {}", path.display()));
-        } else {
-            ui.weak("Not saved: the inventory file could not be read.");
-        }
-        if let Some(error) = self.inventory.last_error() {
-            ui.colored_label(egui::Color32::RED, error);
-        }
-
-        self.draw_summary(ui, &snapshot);
-        ui.separator();
-        self.draw_filters(ui);
-        ui.separator();
+        egui::Panel::left("inventory-rail")
+            .resizable(false)
+            .exact_size(220.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 14)),
+            )
+            .show(ui, |ui| self.draw_rail(ui));
 
         egui::Panel::right("inventory-detail")
             .resizable(true)
-            .default_size(360.0)
+            .default_size(400.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(16, 14)),
+            )
             .show(ui, |ui| {
                 egui::ScrollArea::both()
                     .id_salt("inventory-detail-scroll")
@@ -470,55 +486,78 @@ impl InventoryApp {
                                     self.chart_item = Some((set.name.clone(), item));
                                 }
                             }
-                            _ => {
-                                ui.weak("Select a set to see and edit its parts.");
-                            }
+                            _ => widgets::empty_state(
+                                ui,
+                                "No set selected",
+                                "Pick a set to edit its parts and see live prices.",
+                                &[],
+                            ),
                         }
                     });
             });
 
-        // Scroll both ways so a wide list scrolls instead of spilling under the detail pane.
-        egui::ScrollArea::both()
-            .id_salt("inventory-sets-scroll")
-            .auto_shrink([false, false])
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.inner_margin(16))
             .show(ui, |ui| {
-                let mut any_shown = false;
-                for item_type in EquipmentType::ALL {
-                    let sets: Vec<&PrimeSet> = database
-                        .sets()
-                        .iter()
-                        .filter(|set| set.item_type == item_type)
-                        .filter(|set| self.filter.matches(set, &snapshot))
-                        .collect();
-                    if sets.is_empty() {
-                        continue;
-                    }
-                    any_shown = true;
+                self.draw_summary(ui, &snapshot);
+                if let Some(error) = self.inventory.last_error()
+                    && widgets::banner(ui, Tone::Error, &error)
+                {
+                    self.inventory.clear_error();
+                }
+                ui.add_space(8.0);
 
-                    egui::CollapsingHeader::new(format!("{} ({})", item_type.label(), sets.len()))
-                        .id_salt(("inventory-type", item_type.label()))
-                        .default_open(true)
-                        .show(ui, |ui| match self.view {
-                            ViewMode::Grid => draw_set_grid(
+                // Scroll both ways so a wide list scrolls instead of spilling under the detail pane.
+                egui::ScrollArea::both()
+                    .id_salt("inventory-sets-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut any_shown = false;
+                        for item_type in EquipmentType::ALL {
+                            let sets: Vec<&PrimeSet> = database
+                                .sets()
+                                .iter()
+                                .filter(|set| set.item_type == item_type)
+                                .filter(|set| self.filter.matches(set, &snapshot))
+                                .collect();
+                            if sets.is_empty() {
+                                continue;
+                            }
+                            any_shown = true;
+
+                            widgets::section_label(
                                 ui,
-                                &sets,
-                                &snapshot,
-                                &mut self.selected,
-                                &mut changes,
-                            ),
-                            ViewMode::List => draw_set_list(
+                                &format!("{}  {}", item_type.label(), sets.len()),
+                            );
+                            ui.add_space(4.0);
+                            match self.view {
+                                ViewMode::Grid => draw_set_grid(
+                                    ui,
+                                    &sets,
+                                    &snapshot,
+                                    &mut self.selected,
+                                    &mut changes,
+                                ),
+                                ViewMode::List => draw_set_list(
+                                    ui,
+                                    item_type,
+                                    &sets,
+                                    &snapshot,
+                                    &mut self.selected,
+                                    &mut changes,
+                                ),
+                            }
+                            ui.add_space(14.0);
+                        }
+                        if !any_shown {
+                            widgets::empty_state(
                                 ui,
-                                item_type,
-                                &sets,
-                                &snapshot,
-                                &mut self.selected,
-                                &mut changes,
-                            ),
-                        });
-                }
-                if !any_shown {
-                    ui.label("No sets match the current filters.");
-                }
+                                "No matching sets",
+                                "Change the search or the filters on the left.",
+                                &[],
+                            );
+                        }
+                    });
             });
 
         self.draw_sell_form(ui.ctx());
@@ -545,8 +584,14 @@ impl InventoryApp {
         let mut submit = false;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("inventory-sell-order")).show(ctx, |ui| {
-            ui.heading(format!("Sell {}", form.item_name));
-            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("SELL ORDER")
+                    .font(theme::display(13.0))
+                    .color(palette::MUTED)
+                    .extra_letter_spacing(1.5),
+            );
+            ui.label(egui::RichText::new(&form.item_name).font(theme::display(18.0)));
+            ui.add_space(8.0);
             egui::Grid::new("inventory-sell-form")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
@@ -564,14 +609,14 @@ impl InventoryApp {
                     ui.end_row();
 
                     ui.label("Visible");
-                    ui.checkbox(&mut form.visible, "")
+                    widgets::toggle(ui, &mut form.visible, "")
                         .on_hover_text("Hidden orders are only shown to you");
                     ui.end_row();
                 });
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                submit = ui.button("Create order").clicked();
-                cancel = ui.button("Cancel").clicked();
+                submit = ui.add(widgets::primary_button("Create order")).clicked();
+                cancel = ui.add(widgets::quiet_button("Cancel")).clicked();
             });
         });
 
@@ -600,63 +645,166 @@ impl InventoryApp {
         let (platinum, ducats) = inventory.owned_value(&self.database);
 
         ui.horizontal(|ui| {
-            ui.label(format!("Mastered: {mastered}/{}", sets.len()));
-            ui.separator();
-            ui.label(format!("Ready to build: {buildable}"));
-            ui.separator();
-            ui.label(format!("Owned parts worth {platinum:.0}p / {ducats}d"));
+            widgets::stat_tile(
+                ui,
+                "Mastered",
+                format!("{mastered}/{}", sets.len()),
+                Tone::Neutral,
+            );
+            widgets::stat_tile(
+                ui,
+                "Ready to build",
+                buildable.to_string(),
+                if buildable > 0 {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                },
+            )
+            .on_hover_text("Every part is owned and the set is not mastered yet");
+            widgets::stat_tile(
+                ui,
+                "Owned parts worth",
+                format!("{platinum:.0}p · {ducats}d"),
+                Tone::Value,
+            );
         });
     }
 
-    fn draw_filters(&mut self, ui: &mut egui::Ui) {
+    /// Search, type, completion and view: everything that decides which sets are listed.
+    fn draw_rail(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("INVENTORY")
+                .font(theme::display(16.0))
+                .extra_letter_spacing(2.0),
+        );
+        let saved = match self.inventory.path() {
+            Some(path) => path.display().to_string(),
+            None => "Not saved: the inventory file could not be read.".to_string(),
+        };
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&saved)
+                    .font(theme::mono(10.0))
+                    .color(palette::MUTED),
+            )
+            .truncate(),
+        )
+        .on_hover_text(format!("Saved to {saved}"));
+        ui.add_space(12.0);
+
         ui.horizontal(|ui| {
-            ui.label("Search:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter.search)
-                    .hint_text("set or part name")
-                    .desired_width(180.0),
+                    .hint_text("Search sets and parts")
+                    .desired_width(ui.available_width() - 28.0),
             );
-            if !self.filter.search.is_empty() && ui.small_button("✕").clicked() {
+            if !self.filter.search.is_empty()
+                && ui
+                    .add(widgets::quiet_button("✕"))
+                    .on_hover_text("Clear the search")
+                    .clicked()
+            {
                 self.filter.search.clear();
             }
-
-            egui::ComboBox::from_id_salt("inventory-type-filter")
-                .selected_text(self.filter.item_type.map_or("All types", |t| t.label()))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter.item_type, None, "All types");
-                    for item_type in EquipmentType::ALL {
-                        ui.selectable_value(
-                            &mut self.filter.item_type,
-                            Some(item_type),
-                            item_type.label(),
-                        );
-                    }
-                });
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.selectable_value(&mut self.view, ViewMode::List, "List");
-                ui.selectable_value(&mut self.view, ViewMode::Grid, "Grid");
-                ui.label("View:");
-            });
         });
-        ui.horizontal(|ui| {
-            ui.label("Sets:");
-            ui.selectable_value(&mut self.filter.completion, Completion::All, "All");
-            ui.selectable_value(
-                &mut self.filter.completion,
-                Completion::Complete,
-                "Complete",
-            )
-            .on_hover_text("Every part of the set is owned");
-            ui.selectable_value(
-                &mut self.filter.completion,
-                Completion::Incomplete,
-                "Incomplete",
+        ui.add_space(12.0);
+
+        widgets::section_label(ui, "Type");
+        let sets = self.database.sets();
+        let type_button = |ui: &mut egui::Ui, selected: bool, label: &str, count: usize| {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                label,
+                0.0,
+                egui::TextFormat::simple(
+                    theme::body(14.0),
+                    if selected {
+                        palette::GOLD
+                    } else {
+                        palette::TEXT
+                    },
+                ),
             );
-            ui.separator();
-            ui.checkbox(&mut self.filter.hide_mastered, "Hide mastered");
-            ui.checkbox(&mut self.filter.only_vaulted, "Only vaulted");
-        });
+            job.append(
+                &count.to_string(),
+                6.0,
+                egui::TextFormat::simple(theme::mono(11.0), palette::MUTED),
+            );
+            let response = ui
+                .with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    ui.add(egui::Button::selectable(selected, job).min_size(egui::vec2(0.0, 24.0)))
+                })
+                .inner;
+            if selected {
+                ui.painter().line_segment(
+                    [response.rect.left_top(), response.rect.left_bottom()],
+                    egui::Stroke::new(2.0, palette::GOLD),
+                );
+            }
+            response.clicked()
+        };
+        if type_button(ui, self.filter.item_type.is_none(), "All types", sets.len()) {
+            self.filter.item_type = None;
+        }
+        for item_type in EquipmentType::ALL {
+            let count = sets.iter().filter(|set| set.item_type == item_type).count();
+            if count == 0 {
+                continue;
+            }
+            if type_button(
+                ui,
+                self.filter.item_type == Some(item_type),
+                item_type.label(),
+                count,
+            ) {
+                self.filter.item_type = Some(item_type);
+            }
+        }
+        ui.add_space(12.0);
+
+        widgets::section_label(ui, "Sets");
+        widgets::segmented(
+            ui,
+            &mut self.filter.completion,
+            &[
+                (Completion::All, "All"),
+                (Completion::Complete, "Complete"),
+                (Completion::Incomplete, "Missing"),
+            ],
+        );
+        ui.add_space(4.0);
+        widgets::toggle(ui, &mut self.filter.hide_mastered, "Hide mastered");
+        widgets::toggle(ui, &mut self.filter.only_vaulted, "Only vaulted");
+        ui.add_space(12.0);
+
+        widgets::section_label(ui, "View");
+        widgets::segmented(
+            ui,
+            &mut self.view,
+            &[(ViewMode::Grid, "Cards"), (ViewMode::List, "List")],
+        );
+    }
+}
+
+/// Which parts of a set are complete, in the set's order.
+fn part_flags(set: &PrimeSet, inventory: &Inventory) -> Vec<bool> {
+    set.parts
+        .iter()
+        .map(|part| inventory.part_complete(part))
+        .collect()
+}
+
+/// Tags for the state of a set: mastered, ready to build, vaulted.
+fn set_tags(ui: &mut egui::Ui, set: &PrimeSet, mastered: bool, ready: bool) {
+    if mastered {
+        widgets::tag(ui, "Mastered", Tone::Neutral);
+    } else if ready {
+        widgets::tag(ui, "Ready", Tone::Success)
+            .on_hover_text("Every part is owned: the set can be built");
+    }
+    if set.vaulted {
+        widgets::tag(ui, "Vaulted", Tone::Neutral);
     }
 }
 
@@ -678,6 +826,7 @@ fn draw_set_grid(
                 draw_set_card(ui, set, inventory, selected, changes);
             }
         });
+        ui.add_space(2.0);
     }
 }
 
@@ -688,15 +837,21 @@ fn draw_set_card(
     selected: &mut Option<String>,
     changes: &mut Vec<Change>,
 ) {
-    let (complete, total) = inventory.set_progress(set);
-    let ready = complete == total;
+    let flags = part_flags(set, inventory);
+    let ready = flags.iter().all(|done| *done);
     let mut mastered = inventory.is_mastered(&set.name);
     let is_selected = selected.as_deref() == Some(set.name.as_str());
 
-    let mut frame = egui::Frame::group(ui.style()).inner_margin(8.0);
-    if is_selected {
-        frame = frame.stroke(ui.visuals().selection.stroke);
-    }
+    let style = if is_selected {
+        CardStyle::highlighted(palette::GOLD)
+    } else if ready && !mastered {
+        CardStyle {
+            accent: Some(palette::GREEN),
+            ..CardStyle::default()
+        }
+    } else {
+        CardStyle::default()
+    };
 
     let response = ui
         .scope_builder(
@@ -706,7 +861,7 @@ fn draw_set_card(
                 .layout(egui::Layout::top_down(egui::Align::Min))
                 .sense(egui::Sense::click()),
             |ui| {
-                frame.show(ui, |ui| {
+                widgets::chamfer_card(ui, style, |ui| {
                     let inner_width = CARD_WIDTH - CARD_CHROME;
                     ui.set_width(inner_width);
                     ui.horizontal(|ui| {
@@ -714,29 +869,31 @@ fn draw_set_card(
                             changes.push(Change::Mastered(set.name.clone(), mastered));
                         }
                         ui.add(
-                            egui::Label::new(set_name_text(set, mastered, ready))
+                            egui::Label::new(set_name_text(set, mastered))
                                 .selectable(false)
                                 .truncate(),
                         );
                     });
-                    ui.add(
-                        egui::ProgressBar::new(progress_fraction(complete, total))
-                            .desired_width(inner_width)
-                            .text(format!("{complete}/{total} parts")),
-                    );
+                    let complete = flags.iter().filter(|done| **done).count();
+                    widgets::parts_bar(
+                        ui,
+                        &flags,
+                        inner_width,
+                        if mastered {
+                            palette::MUTED
+                        } else if ready {
+                            palette::GREEN
+                        } else {
+                            palette::CYAN
+                        },
+                    )
+                    .on_hover_text(format!("{complete}/{} parts owned", flags.len()));
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if let Some(platinum) = set.platinum {
-                            ui.label(format!("{platinum:.0}p"));
+                            widgets::platinum(ui, platinum, 14.0, palette::GOLD);
                         }
-                        if set.vaulted {
-                            ui.weak("vaulted");
-                        }
-                        if ready && !mastered {
-                            ui.colored_label(READY_COLOR, "Ready");
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            market_link(ui, &set.name);
-                        });
+                        set_tags(ui, set, mastered, ready);
                     });
                 });
             },
@@ -759,21 +916,23 @@ fn draw_set_list(
 ) {
     egui::Grid::new(("inventory-list", item_type.label()))
         .striped(true)
-        .num_columns(7)
+        .num_columns(6)
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
-            ui.strong("");
-            ui.strong("Set");
-            ui.strong("Parts");
-            ui.strong("Plat");
-            ui.strong("");
-            ui.strong("Status");
-            ui.strong("");
+            for header in ["", "SET", "PARTS", "PLAT", "STATUS", ""] {
+                ui.label(
+                    egui::RichText::new(header)
+                        .font(theme::display(11.0))
+                        .color(palette::MUTED)
+                        .extra_letter_spacing(1.0),
+                );
+            }
             ui.end_row();
 
             for set in sets {
-                let (complete, total) = inventory.set_progress(set);
-                let ready = complete == total;
+                let flags = part_flags(set, inventory);
+                let complete = flags.iter().filter(|done| **done).count();
+                let ready = complete == flags.len();
                 let mut mastered = inventory.is_mastered(&set.name);
                 let is_selected = selected.as_deref() == Some(set.name.as_str());
 
@@ -781,28 +940,36 @@ fn draw_set_list(
                     changes.push(Change::Mastered(set.name.clone(), mastered));
                 }
                 if ui
-                    .selectable_label(is_selected, set_name_text(set, mastered, ready))
+                    .selectable_label(is_selected, set_name_text(set, mastered))
                     .clicked()
                 {
                     *selected = Some(set.name.clone());
                 }
-                ui.label(format!("{complete}/{total}"));
-                ui.label(
-                    set.platinum
-                        .map_or_else(|| "–".to_string(), |platinum| format!("{platinum:.0}p")),
-                );
-                if set.vaulted {
-                    ui.weak("vaulted");
-                } else {
-                    ui.label("");
+                ui.horizontal(|ui| {
+                    widgets::parts_bar(
+                        ui,
+                        &flags,
+                        48.0,
+                        if ready { palette::GREEN } else { palette::CYAN },
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{complete}/{}", flags.len()))
+                            .font(theme::mono(12.0))
+                            .color(palette::MUTED),
+                    );
+                });
+                match set.platinum {
+                    Some(platinum) => {
+                        widgets::platinum(ui, platinum, 13.0, palette::GOLD);
+                    }
+                    None => {
+                        ui.label(egui::RichText::new("–").color(palette::MUTED));
+                    }
                 }
-                if mastered {
-                    ui.weak("Mastered");
-                } else if ready {
-                    ui.colored_label(READY_COLOR, "Ready to build");
-                } else {
-                    ui.label("");
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    set_tags(ui, set, mastered, ready);
+                });
                 market_link(ui, &set.name);
                 ui.end_row();
             }
@@ -819,29 +986,55 @@ fn draw_set_detail(
     actions: &mut DetailActions,
     changes: &mut Vec<Change>,
 ) {
-    let (complete, total) = inventory.set_progress(set);
+    let flags = part_flags(set, inventory);
+    let complete = flags.iter().filter(|done| **done).count();
+    let ready = complete == flags.len();
     let mut mastered = inventory.is_mastered(&set.name);
 
-    ui.heading(&set.name);
+    ui.label(egui::RichText::new(&set.name).font(theme::display(20.0)));
     ui.horizontal_wrapped(|ui| {
-        if ui.checkbox(&mut mastered, "Mastered").changed() {
-            changes.push(Change::Mastered(set.name.clone(), mastered));
-        }
-        ui.weak(format!("{complete}/{total} parts"));
+        ui.spacing_mut().item_spacing.x = 4.0;
+        set_tags(ui, set, mastered, ready);
+        ui.label(
+            egui::RichText::new(format!("{complete}/{} parts", flags.len()))
+                .font(theme::mono(12.0))
+                .color(palette::MUTED),
+        );
+    });
+    ui.add_space(4.0);
+    widgets::parts_bar(
+        ui,
+        &flags,
+        ui.available_width().min(420.0),
+        if ready { palette::GREEN } else { palette::CYAN },
+    );
+    ui.add_space(6.0);
+    if widgets::toggle(ui, &mut mastered, "Mastered").changed() {
+        changes.push(Change::Mastered(set.name.clone(), mastered));
+    }
+    ui.add_space(10.0);
+
+    widgets::section_label(ui, "Value");
+    ui.horizontal(|ui| {
         if let Some(platinum) = set.platinum {
-            ui.weak(format!("{platinum:.0}p"));
+            widgets::platinum(ui, platinum, 24.0, palette::GOLD)
+                .on_hover_text("Average price from the WFinfo price data");
         }
-        if set.vaulted {
-            ui.weak("vaulted");
-        }
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new("LIVE SELL / BUY")
+                    .font(theme::display(10.0))
+                    .color(palette::MUTED),
+            );
+            if live_price_label(ui, market.price(&set.name), chart_name == set.name) {
+                actions.chart = Some(set.name.clone());
+            }
+        });
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label("Live:");
-        if live_price_label(ui, market.price(&set.name), chart_name == set.name) {
-            actions.chart = Some(set.name.clone());
-        }
         if ui
-            .small_button("Reload")
+            .add(widgets::quiet_button("Reload"))
             .on_hover_text("Reload the live prices and the price history")
             .clicked()
         {
@@ -852,41 +1045,51 @@ fn draw_set_detail(
             actions.sell = Some(SellForm::new(&set.name, set.platinum.unwrap_or(1.0), 1));
         }
         if let Some(listing) = market.listing(&set.name) {
-            ui.weak(listing);
+            ui.label(egui::RichText::new(listing).color(palette::MUTED));
         }
     });
-    ui.add(egui::ProgressBar::new(progress_fraction(complete, total)));
-    ui.separator();
+    ui.add_space(10.0);
     draw_price_history(ui, chart_name, market.history.as_ref());
-    ui.separator();
+    ui.add_space(10.0);
 
+    widgets::section_label(ui, "Parts");
     egui::Grid::new(("inventory-parts", &set.name))
         .striped(true)
-        .num_columns(7)
+        .num_columns(6)
+        .spacing([12.0, 6.0])
         .show(ui, |ui| {
-            ui.strong("Part");
-            ui.strong("Owned");
-            ui.strong("Plat")
-                .on_hover_text("Average price from the WFinfo price data");
-            ui.strong("Live").on_hover_text(
+            let header = |ui: &mut egui::Ui, text: &str| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(theme::display(11.0))
+                        .color(palette::MUTED)
+                        .extra_letter_spacing(1.0),
+                )
+            };
+            header(ui, "PART");
+            header(ui, "OWNED");
+            header(ui, "PLAT").on_hover_text("Average price from the WFinfo price data");
+            header(ui, "LIVE").on_hover_text(
                 "Lowest sell / highest buy offer on warframe.market right now. \
                  Click a price to show that part's history.",
             );
-            ui.strong("Ducats");
-            ui.strong("");
-            ui.strong("warframe.market");
+            header(ui, "DUCATS");
+            header(ui, "");
             ui.end_row();
 
             for part in &set.parts {
                 let owned = inventory.owned(&part.name);
+                let missing = owned < part.required;
                 let label = egui::RichText::new(&part.name);
-                if owned >= part.required {
-                    ui.label(label);
+                if missing && !mastered {
+                    ui.label(label.color(palette::CYAN))
+                        .on_hover_text("Still needed for this set");
                 } else {
-                    ui.label(label.strong());
+                    ui.label(label);
                 }
 
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     if ui
                         .add_enabled(owned > 0, egui::Button::new("−").small())
                         .clicked()
@@ -900,13 +1103,17 @@ fn draw_set_detail(
                     {
                         changes.push(Change::SetOwned(part.name.clone(), count));
                     }
-                    if ui.small_button("+").clicked() {
+                    if ui.add(egui::Button::new("+").small()).clicked() {
                         changes.push(Change::Adjust(part.name.clone(), 1));
                     }
-                    ui.weak(format!("/ {}", part.required));
+                    ui.label(
+                        egui::RichText::new(format!("/{}", part.required))
+                            .font(theme::mono(12.0))
+                            .color(palette::MUTED),
+                    );
                 });
 
-                ui.label(format!("{:.0}", part.platinum));
+                widgets::platinum(ui, part.platinum, 13.0, palette::TEXT);
                 if live_price_label(
                     ui,
                     market.price(&part.drop_name),
@@ -914,19 +1121,17 @@ fn draw_set_detail(
                 ) {
                     actions.chart = Some(part.drop_name.clone());
                 }
-                ui.label(part.ducats.to_string());
-                if part.vaulted {
-                    ui.weak("vaulted");
-                } else {
-                    ui.label("");
-                }
+                widgets::ducats(ui, part.ducats, 13.0, palette::TEXT);
                 ui.horizontal(|ui| {
+                    if part.vaulted {
+                        widgets::tag(ui, "Vaulted", Tone::Neutral);
+                    }
                     market_link(ui, &part.drop_name);
                     if sell_button(ui, market) {
                         actions.sell = Some(SellForm::new(&part.drop_name, part.platinum, owned));
                     }
                     if let Some(listing) = market.listing(&part.drop_name) {
-                        ui.weak(listing);
+                        ui.label(egui::RichText::new(listing).color(palette::MUTED));
                     }
                 });
                 ui.end_row();
@@ -934,18 +1139,19 @@ fn draw_set_detail(
         });
 
     if let Some(message) = &market.message {
-        ui.separator();
-        if message.is_error {
-            ui.colored_label(ui.visuals().error_fg_color, &message.text);
+        ui.add_space(8.0);
+        let color = if message.is_error {
+            palette::RED
         } else {
-            ui.weak(&message.text);
-        }
+            palette::MUTED
+        };
+        ui.add(egui::Label::new(egui::RichText::new(&message.text).color(color)).wrap());
     }
 }
 
 /// Returns true when the user wants to sell the item.
 fn sell_button(ui: &mut egui::Ui, market: &MarketInfo) -> bool {
-    let response = ui.add_enabled(market.signed_in, egui::Button::new("Sell").small());
+    let response = ui.add_enabled(market.signed_in, widgets::quiet_button("Sell").small());
     if market.signed_in {
         response
             .on_hover_text("Create a sell order on warframe.market")
@@ -966,28 +1172,22 @@ fn mastered_checkbox(ui: &mut egui::Ui, mastered: &mut bool) -> bool {
         .changed()
 }
 
-fn set_name_text(set: &PrimeSet, mastered: bool, ready: bool) -> egui::RichText {
+/// A set name: muted once the set is mastered.
+fn set_name_text(set: &PrimeSet, mastered: bool) -> egui::RichText {
     let name = egui::RichText::new(&set.name);
     if mastered {
-        name.weak()
-    } else if ready {
-        name.strong()
+        name.color(palette::MUTED)
     } else {
-        name
-    }
-}
-
-fn progress_fraction(complete: usize, total: usize) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        complete as f32 / total as f32
+        name.color(palette::TEXT)
     }
 }
 
 fn market_link(ui: &mut egui::Ui, item_name: &str) {
-    ui.hyperlink_to("Market", market_url(item_name))
-        .on_hover_text("Open the item on warframe.market");
+    ui.hyperlink_to(
+        egui::RichText::new("Market ↗").font(theme::body(12.0)),
+        market_url(item_name),
+    )
+    .on_hover_text("Open the item on warframe.market");
 }
 
 #[cfg(test)]

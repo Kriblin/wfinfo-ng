@@ -7,7 +7,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     eframe::run_native(
         "WFinfo-rs Settings",
         options,
-        Box::new(|_cc| Ok(Box::new(SettingsApp::new()))),
+        Box::new(|cc| {
+            crate::ui::theme::install(&cc.egui_ctx);
+            Ok(Box::new(SettingsApp::new()))
+        }),
     )
     .map_err(|e| Box::new(e) as Box<dyn Error>)
 }

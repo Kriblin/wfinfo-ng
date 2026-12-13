@@ -1,8 +1,9 @@
 use std::error::Error;
 use std::{
+    panic::{self, AssertUnwindSafe},
     sync::{Arc, mpsc},
     thread::{self, sleep},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod detection;
@@ -45,7 +46,9 @@ use crate::{
         main_window::MainApp,
         overlay::Reward,
         snapit::SnapCapture,
-        state::{DetectionState, InventoryState, WindowCaptureState, WindowTitleState},
+        state::{
+            InventoryState, ScanKind, ScanOutcome, ScanStatus, WindowCaptureState, WindowTitleState,
+        },
     },
 };
 use env_logger::{Builder, Env};
@@ -153,7 +156,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let (event_sender, event_receiver) = mpsc::channel();
     let (reward_sender, reward_receiver) =
         mpsc::channel::<(Vec<Reward>, crate::theme::Theme, Vec<String>)>();
-    let detection_state = DetectionState::new();
+    let scan_status = ScanStatus::new();
     let screen_state = RewardScreenState::default();
 
     if let Some(log_path) = &config.game_log_file_path {
@@ -162,6 +165,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             event_sender.clone(),
             config.capture_delay_ms,
             screen_state.clone(),
+            scan_status.clone(),
         );
     } else {
         warn!("No game log file path specified, automatic detection disabled");
@@ -195,7 +199,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         }),
         ..Default::default()
     };
-    let detection_state_ui = detection_state.clone();
+    let scan_status_ui = scan_status.clone();
     let window_title_ui = window_title_state.clone();
     let window_capture_ui = window_capture_state.clone();
 
@@ -204,8 +208,9 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         "WFinfo-rs",
         options,
         Box::new(move |cc| {
-            let ctx = cc.egui_ctx.clone();
-            let detection_state_thread = detection_state.clone();
+            crate::ui::theme::install(&cc.egui_ctx);
+            scan_status.attach(cc.egui_ctx.clone());
+            let scan_status_thread = scan_status.clone();
             let window_title_thread = window_title_state.clone();
             let window_capture_thread = window_capture_state.clone();
             let db_thread = db.clone();
@@ -213,91 +218,63 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 
             thread::spawn(move || {
                 while let Ok(trigger) = event_receiver.recv() {
-                    detection_state_thread.set_running(true);
-                    ctx.request_repaint();
+                    let kind = match trigger {
+                        CaptureTrigger::Automatic => ScanKind::Reward,
+                        CaptureTrigger::Manual => ScanKind::Manual,
+                        CaptureTrigger::SnapIt => ScanKind::SnapIt,
+                    };
+                    scan_status_thread.scanning(kind, Instant::now());
 
-                    if trigger == CaptureTrigger::SnapIt {
-                        run_snapit(
-                            &config_thread,
-                            &window_title_thread.get(),
-                            &window_capture_thread,
-                            &db_thread,
-                            &snapit_sender,
-                        );
-                        detection_state_thread.set_running(false);
-                        ctx.request_repaint();
-                        continue;
-                    }
-
-                    let mut retries_done = 0;
-                    loop {
-                        info!("Capturing");
-                        let current_title = window_title_thread.get();
-                        let image = match capture_image(
-                            &config_thread.capture_mode,
-                            &current_title,
-                            &window_capture_thread,
-                        ) {
-                            Ok(image) => image,
-                            Err(err) => {
-                                // Not finding the window will not fix itself within a retry.
-                                error!("{err}");
-                                break;
-                            }
-                        };
-
-                        let result = run_detection(image.clone(), &db_thread);
-                        let rewards_found =
-                            matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
-                        if should_retry(
-                            trigger,
-                            rewards_found,
-                            screen_state.is_open(),
-                            retries_done,
-                        ) {
-                            retries_done += 1;
-                            info!(
-                                "No rewards found, retrying in {} ms ({retries_done}/{MAX_RETRIES})",
-                                RETRY_DELAY.as_millis()
-                            );
-                            sleep(RETRY_DELAY);
-                            continue;
+                    // A panic in a scan must not leave the status at "scanning" or end this
+                    // thread: later scans still run.
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        if trigger == CaptureTrigger::SnapIt {
+                            run_snapit(
+                                &config_thread,
+                                &window_title_thread.get(),
+                                &window_capture_thread,
+                                &db_thread,
+                                &snapit_sender,
+                            )
+                        } else {
+                            run_reward_scan(
+                                trigger,
+                                kind,
+                                &config_thread,
+                                &window_title_thread,
+                                &window_capture_thread,
+                                &db_thread,
+                                &screen_state,
+                                &reward_sender,
+                            )
                         }
+                    }))
+                    .unwrap_or_else(|payload| {
+                        let message = payload
+                            .downcast_ref::<&str>()
+                            .map(|message| message.to_string())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "unknown panic".to_string());
+                        error!("Scan crashed: {message}");
+                        ScanOutcome::Failed("The scan crashed, see the log".to_string())
+                    });
 
-                        match result {
-                            Ok((rewards, theme, raw_text)) => {
-                                if config_thread.save_screenshots
-                                    && let Err(e) =
-                                        save_screenshot_and_label(&image, &theme, &raw_text)
-                                {
-                                    error!("Failed to save screenshot: {}", e);
-                                }
-                                if let Err(e) = reward_sender.send((rewards, theme, raw_text)) {
-                                    error!("Failed to send rewards to UI: {}", e);
-                                }
-                            }
-                            Err(e) => {
-                                error!("Error during detection: {}", e);
-                            }
-                        }
-                        break;
-                    }
-
-                    detection_state_thread.set_running(false);
-                    ctx.request_repaint();
+                    scan_status_thread.finished(outcome, Instant::now());
                 }
             });
 
-            Ok(Box::new(MainApp::new(
-                reward_receiver,
-                detection_state_ui,
-                window_title_ui,
-                window_capture_ui,
-                &config_clone,
-                db,
-                inventory,
-            )
-            .with_snapit_receiver(snapit_receiver)))
+            Ok(Box::new(
+                MainApp::new(
+                    reward_receiver,
+                    scan_status_ui,
+                    window_title_ui,
+                    window_capture_ui,
+                    &config_clone,
+                    db,
+                    inventory,
+                )
+                .with_snapit_receiver(snapit_receiver),
+            ))
         }),
     )
     .map_err(|e| Box::new(e) as Box<dyn Error>)?;
@@ -317,6 +294,74 @@ fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
     has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
 }
 
+/// Captures the reward screen and recognises its rewards, retrying an automatic capture that
+/// finds none while the screen is still open.
+#[allow(clippy::too_many_arguments)]
+fn run_reward_scan(
+    trigger: CaptureTrigger,
+    kind: ScanKind,
+    config: &Config,
+    window_title: &WindowTitleState,
+    window_capture: &WindowCaptureState,
+    database: &Database,
+    screen_state: &RewardScreenState,
+    reward_sender: &mpsc::Sender<(Vec<Reward>, crate::theme::Theme, Vec<String>)>,
+) -> ScanOutcome {
+    let outcome;
+
+    let mut retries_done = 0;
+    loop {
+        info!("Capturing from trigger: {:?} kind: {:?}", trigger, kind);
+        let current_title = window_title.get();
+        let image = match capture_image(&config.capture_mode, &current_title, window_capture) {
+            Ok(image) => image,
+            Err(err) => {
+                // Not finding the window will not fix itself within a retry.
+                error!("{err}");
+                outcome = ScanOutcome::Failed(err.to_string());
+                break;
+            }
+        };
+
+        let result = run_detection(image.clone(), database);
+        let rewards_found = matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
+        if should_retry(trigger, rewards_found, screen_state.is_open(), retries_done) {
+            retries_done += 1;
+            info!(
+                "No rewards found, retrying in {} ms ({retries_done}/{MAX_RETRIES})",
+                RETRY_DELAY.as_millis()
+            );
+            sleep(RETRY_DELAY);
+            continue;
+        }
+
+        match result {
+            Ok((rewards, theme, raw_text)) => {
+                outcome = if rewards.is_empty() {
+                    ScanOutcome::Empty
+                } else {
+                    ScanOutcome::Found(rewards.len())
+                };
+                if config.save_screenshots
+                    && let Err(e) = save_screenshot_and_label(&image, &theme, &raw_text)
+                {
+                    error!("Failed to save screenshot: {}", e);
+                }
+                if let Err(e) = reward_sender.send((rewards, theme, raw_text)) {
+                    error!("Failed to send rewards to UI: {}", e);
+                }
+            }
+            Err(e) => {
+                error!("Error during detection: {}", e);
+                outcome = ScanOutcome::Failed(e.to_string());
+            }
+        }
+        break;
+    }
+
+    outcome
+}
+
 /// Captures the inventory screen, runs Snap-it and sends the result to the UI.
 fn run_snapit(
     config: &Config,
@@ -324,22 +369,27 @@ fn run_snapit(
     window_capture: &WindowCaptureState,
     database: &Database,
     sender: &mpsc::Sender<SnapCapture>,
-) {
+) -> ScanOutcome {
     info!("Snap-it: capturing");
     let (image, origin) =
         match capture_image_with_origin(&config.capture_mode, window_title, window_capture) {
             Ok(capture) => capture,
             Err(err) => {
                 error!("{err}");
-                return;
+                return ScanOutcome::Failed(err.to_string());
             }
         };
     let result = match snap(&image, database) {
         Ok(result) => result,
         Err(err) => {
             error!("Snap-it failed: {err}");
-            return;
+            return ScanOutcome::Failed(err.to_string());
         }
+    };
+    let outcome = if result.items.is_empty() {
+        ScanOutcome::Empty
+    } else {
+        ScanOutcome::Found(result.items.len())
     };
     info!("Snap-it: {} parts recognized", result.items.len());
     for item in &result.items {
@@ -356,6 +406,7 @@ fn run_snapit(
     if let Err(err) = sender.send(SnapCapture { result, origin }) {
         error!("Failed to send Snap-it result to UI: {err}");
     }
+    outcome
 }
 
 /// Loads the inventory. If it cannot be read, the app keeps running with an inventory that

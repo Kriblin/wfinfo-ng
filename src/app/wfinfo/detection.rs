@@ -65,12 +65,12 @@ pub(super) fn run_detection(
     Ok((rewards, theme, raw_text))
 }
 
-/// Describes the set an item belongs to, e.g. "(Set:Titania Prime Set, Plat: 80)".
+/// Describes the set an item belongs to, e.g. "Titania Prime Set · 80p".
 fn set_info(item_name: &str, database: &Database) -> String {
     match database.set_for_part(item_name) {
         Some((set, _)) => match set.platinum {
-            Some(platinum) => format!("(Set:{}, Plat: {})", set.name, platinum),
-            None => format!("(Set:{})", set.name),
+            Some(platinum) => format!("{} · {platinum}p", set.name),
+            None => set.name.clone(),
         },
         None => String::new(),
     }
@@ -83,8 +83,8 @@ mod tests {
     #[test]
     fn set_info_uses_exact_set_lookup() {
         let db = Database::load_test_data().expect("Failed to load database");
-        assert!(set_info("Titania Prime Systems", &db).starts_with("(Set:Titania Prime Set"));
-        assert!(set_info("Afuris Prime Barrel", &db).starts_with("(Set:Afuris Prime Set"));
+        assert!(set_info("Titania Prime Systems", &db).starts_with("Titania Prime Set ·"));
+        assert!(set_info("Afuris Prime Barrel", &db).starts_with("Afuris Prime Set"));
         assert_eq!(set_info("Forma Blueprint", &db), "");
     }
 }

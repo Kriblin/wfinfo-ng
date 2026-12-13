@@ -19,13 +19,16 @@ use crate::{
     ui::{
         inventory::InventoryApp,
         market::MarketApp,
-        overlay::{OverlayState, Reward, draw_overlay, draw_reward_list, refresh_ownership},
+        overlay::{
+            OverlayState, Reward, draw_overlay, draw_reward_list, overlay_size, refresh_ownership,
+        },
         settings::SettingsApp,
         snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
         state::{
-            DetectionState, InventoryState, LastCaptureState, MainUiState, WindowCaptureState,
+            InventoryState, LastCaptureState, MainUiState, ScanStatus, WindowCaptureState,
             WindowTitleState,
         },
+        theme::{self, Tone, palette, widgets},
     },
 };
 
@@ -38,6 +41,8 @@ pub struct MainApp {
     window_capture_state: WindowCaptureState,
     window_title_input: String,
     capture_mode: CaptureMode,
+    scan_hotkey: String,
+    snapit_hotkey: String,
     overlay_enabled: bool,
     overlay_active: bool,
     settings_open: Arc<AtomicBool>,
@@ -79,10 +84,83 @@ fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Size of the status pill over the game.
+const STATUS_PILL_SIZE: egui::Vec2 = egui::vec2(400.0, 44.0);
+
+/// Top-left corner of the reward cards over the game.
+const REWARD_OVERLAY_POSITION: egui::Pos2 = egui::pos2(0.0, 0.0);
+
+/// Where the status pill goes: centred at the top, but right of the widest reward overlay so it
+/// never covers a card, and inside the monitor.
+fn status_pill_position(monitor: egui::Vec2) -> egui::Pos2 {
+    let centred = (monitor.x - STATUS_PILL_SIZE.x) / 2.0;
+    let clear_of_rewards = REWARD_OVERLAY_POSITION.x + overlay_size(4).x + 16.0;
+    let last_on_screen = (monitor.x - STATUS_PILL_SIZE.x - 16.0).max(0.0);
+    egui::pos2(centred.max(clear_of_rewards).min(last_on_screen), 16.0)
+}
+
+/// A secondary window of the app, such as the inventory.
+struct ToolWindow<A> {
+    id: &'static str,
+    title: &'static str,
+    size: [f32; 2],
+    open: Arc<AtomicBool>,
+    app: Arc<Mutex<A>>,
+    draw: fn(&mut A, &mut egui::Ui),
+}
+
+impl<A: Send + 'static> ToolWindow<A> {
+    /// Shows the window while it is open. The window lays out its own panels on a filled
+    /// background.
+    fn show(self, ctx: &egui::Context) {
+        if !self.open.load(Ordering::SeqCst) {
+            return;
+        }
+        let builder = egui::ViewportBuilder::default()
+            .with_title(self.title)
+            .with_inner_size(self.size);
+        let Self {
+            id,
+            title,
+            open,
+            app,
+            draw,
+            ..
+        } = self;
+        ctx.show_viewport_deferred(
+            egui::ViewportId::from_hash_of(id),
+            builder,
+            move |viewport_ui, _class| {
+                if viewport_ui
+                    .ctx()
+                    .input(|input| input.viewport().close_requested())
+                {
+                    open.store(false, Ordering::SeqCst);
+                    viewport_ui.ctx().request_repaint();
+                    return;
+                }
+                viewport_ui
+                    .painter()
+                    .rect_filled(viewport_ui.max_rect(), 0.0, palette::BG);
+                match app.lock() {
+                    Ok(mut app) => draw(&mut app, viewport_ui),
+                    Err(_) => {
+                        widgets::banner(
+                            viewport_ui,
+                            Tone::Error,
+                            &format!("{title} is unavailable after an internal error."),
+                        );
+                    }
+                }
+            },
+        );
+    }
+}
+
 impl MainApp {
     pub fn new(
         reward_receiver: mpsc::Receiver<(Vec<Reward>, Theme, Vec<String>)>,
-        detection: DetectionState,
+        scan: ScanStatus,
         window_title_state: WindowTitleState,
         window_capture_state: WindowCaptureState,
         config: &Config,
@@ -101,11 +179,13 @@ impl MainApp {
             overlay_state: OverlayState::new(),
             last_capture_state: LastCaptureState::default(),
             reward_receiver,
-            ui_state: MainUiState::new(detection),
+            ui_state: MainUiState::new(scan),
             window_title_state,
             window_capture_state,
             window_title_input,
             capture_mode,
+            scan_hotkey: config.hotkey.clone(),
+            snapit_hotkey: config.snapit_hotkey.clone(),
             overlay_enabled: true,
             overlay_active: false,
             settings_open: Arc::new(AtomicBool::new(false)),
@@ -120,10 +200,10 @@ impl MainApp {
             ownership_revision: inventory.revision(),
             snapit_receiver: None,
             snapit_open: Arc::new(AtomicBool::new(false)),
-            snapit_app: Arc::new(Mutex::new(SnapItApp::new(
-                database.clone(),
-                inventory.clone(),
-            ))),
+            snapit_app: Arc::new(Mutex::new(
+                SnapItApp::new(database.clone(), inventory.clone())
+                    .with_hotkey(config.snapit_hotkey.clone()),
+            )),
             snapit_overlay_since: None,
             database,
             inventory,
@@ -171,6 +251,319 @@ impl MainApp {
             &self.inventory,
         );
     }
+
+    /// Wordmark, hotkeys and the buttons that open the other windows.
+    fn draw_header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            // The wordmark: a small gold chamfer and the name in the display face.
+            let (mark, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+            ui.painter().add(egui::Shape::convex_polygon(
+                widgets::chamfer_points(mark, 3.0),
+                palette::GOLD,
+                egui::Stroke::NONE,
+            ));
+            ui.label(
+                egui::RichText::new("WFINFO")
+                    .font(theme::display(20.0))
+                    .color(palette::TEXT)
+                    .extra_letter_spacing(2.0),
+            );
+            ui.add_space(16.0);
+            widgets::hotkey_hint(ui, &self.scan_hotkey, "scan");
+            ui.add_space(4.0);
+            widgets::hotkey_hint(ui, &self.snapit_hotkey, "Snap-it");
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(widgets::quiet_button("Settings")).clicked() {
+                    self.ui_state.open_settings();
+                    self.settings_open.store(true, Ordering::SeqCst);
+                }
+                if ui
+                    .add(widgets::quiet_button("Market"))
+                    .on_hover_text("Your warframe.market orders")
+                    .clicked()
+                {
+                    self.market_open.store(true, Ordering::SeqCst);
+                }
+                if ui
+                    .add(widgets::quiet_button("Snap-it"))
+                    .on_hover_text("Results of the last inventory scan")
+                    .clicked()
+                {
+                    self.snapit_open.store(true, Ordering::SeqCst);
+                }
+                if ui
+                    .add(widgets::quiet_button("Inventory"))
+                    .on_hover_text("Your prime parts and sets")
+                    .clicked()
+                {
+                    self.inventory_open.store(true, Ordering::SeqCst);
+                }
+            });
+        });
+    }
+
+    /// Detection pipeline, capture source and the overlay switch.
+    fn draw_status_strip(&mut self, ui: &mut egui::Ui, view: &crate::ui::state::StatusView) {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::toggle(ui, &mut self.overlay_enabled, "Overlay")
+                    .on_hover_text("Show values and the status over the game")
+                    .changed()
+                    && !self.overlay_enabled
+                {
+                    self.overlay_active = false;
+                    self.overlay_state.rewards.clear();
+                    ui.ctx().request_repaint();
+                }
+                ui.separator();
+                self.draw_capture_chip(ui);
+                ui.separator();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    widgets::status_pipeline(ui, view);
+                });
+            });
+        });
+    }
+
+    /// Shows whether the game window was found; a click opens the capture source settings.
+    fn draw_capture_chip(&mut self, ui: &mut egui::Ui) {
+        let found = self.window_capture_state.is_found();
+        let (glyph, color) = if found {
+            ("◉", palette::GREEN)
+        } else {
+            ("✕", palette::RED)
+        };
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            glyph,
+            0.0,
+            egui::TextFormat::simple(theme::body(13.0), color),
+        );
+        job.append(
+            &self.window_capture_state.status_label(),
+            6.0,
+            egui::TextFormat::simple(
+                theme::body(13.0),
+                if found { palette::MUTED } else { palette::RED },
+            ),
+        );
+        let response = ui
+            .add(egui::Button::new(job).frame_when_inactive(false))
+            .on_hover_text("Capture source");
+
+        egui::Popup::menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(280.0);
+                widgets::section_label(ui, "Capture source");
+                let mode = match self.capture_mode {
+                    CaptureMode::Window => "Window",
+                    CaptureMode::Monitor => "Primary monitor",
+                };
+                ui.label(egui::RichText::new(format!("Mode: {mode}")).color(palette::MUTED));
+                ui.label("Window title");
+                ui.horizontal(|ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.window_title_input)
+                            .desired_width(180.0),
+                    );
+                    if response.changed() {
+                        let new_title = self.window_title_input.trim().to_string();
+                        debug!("Window title changed to {new_title}");
+                        self.window_title_state.set(new_title.clone());
+                        if self.capture_mode == CaptureMode::Window {
+                            self.window_capture_state.set_not_found(new_title);
+                        }
+                    }
+                    if ui.button("Find").clicked() {
+                        match self.capture_mode {
+                            CaptureMode::Window => {
+                                find_window_by_title(
+                                    &self.window_title_state.get(),
+                                    &self.window_capture_state,
+                                );
+                            }
+                            CaptureMode::Monitor => self
+                                .window_capture_state
+                                .set_found("Primary Monitor".to_string()),
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("Applies until restart. Settings stores it for good.")
+                        .font(theme::body(12.0))
+                        .color(palette::MUTED),
+                );
+            });
+    }
+
+    /// The rewards of the last relic, or how to get some.
+    fn draw_last_capture(&mut self, ui: &mut egui::Ui) {
+        widgets::section_label(ui, "Last relic");
+        ui.add_space(4.0);
+        let scan_hint = [(self.scan_hotkey.as_str(), "scan now")];
+        let log_problem = self.ui_state.scan.log_problem();
+        match self.last_capture_state.rewards() {
+            Some([]) => widgets::empty_state(
+                ui,
+                "No rewards recognised",
+                "Make sure the reward screen is fully visible, then scan again.",
+                &scan_hint,
+            ),
+            Some(rewards) => {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        draw_reward_list(ui, rewards, Some(&self.inventory))
+                    });
+            }
+            None if log_problem.is_some() => widgets::empty_state(
+                ui,
+                "No relic yet",
+                &format!(
+                    "Could not read the game log: {}. Check its path in Settings.",
+                    log_problem.as_deref().unwrap_or_default()
+                ),
+                &scan_hint,
+            ),
+            None if self.ui_state.scan.log_watched() => widgets::empty_state(
+                ui,
+                "No relic yet",
+                "Open a relic reward screen: the scan starts by itself.",
+                &scan_hint,
+            ),
+            None => widgets::empty_state(
+                ui,
+                "No relic yet",
+                "Set the game log in Settings to scan reward screens automatically.",
+                &scan_hint,
+            ),
+        }
+    }
+
+    fn draw_errors(&mut self, ui: &mut egui::Ui) {
+        if let Some(error) = self.ui_state.last_error.clone()
+            && widgets::banner(ui, Tone::Error, &error)
+        {
+            self.ui_state.last_error = None;
+        }
+        if let Some(error) = self.inventory.last_error()
+            && widgets::banner(ui, Tone::Error, &error)
+        {
+            self.inventory.clear_error();
+        }
+    }
+
+    fn show_tool_windows(&self, ctx: &egui::Context) {
+        ToolWindow {
+            id: "wfinfo-settings",
+            title: "WFinfo-rs Settings",
+            size: [820.0, 560.0],
+            open: self.settings_open.clone(),
+            app: self.settings_app.clone(),
+            draw: SettingsApp::ui,
+        }
+        .show(ctx);
+        ToolWindow {
+            id: "wfinfo-inventory",
+            title: "WFinfo-rs Inventory",
+            size: [1180.0, 740.0],
+            open: self.inventory_open.clone(),
+            app: self.inventory_app.clone(),
+            draw: InventoryApp::ui,
+        }
+        .show(ctx);
+        ToolWindow {
+            id: "wfinfo-market",
+            title: "WFinfo-rs Market",
+            size: [820.0, 560.0],
+            open: self.market_open.clone(),
+            app: self.market_app.clone(),
+            draw: MarketApp::ui,
+        }
+        .show(ctx);
+        ToolWindow {
+            id: "wfinfo-snapit",
+            title: "WFinfo-rs Snap-it",
+            size: [820.0, 560.0],
+            open: self.snapit_open.clone(),
+            app: self.snapit_app.clone(),
+            draw: SnapItApp::ui,
+        }
+        .show(ctx);
+    }
+
+    /// The overlays over the game: the status pill, reward cards and Snap-it labels.
+    fn show_overlays(&self, ctx: &egui::Context, show_status: bool) {
+        if !self.overlay_enabled {
+            return;
+        }
+
+        if show_status {
+            let monitor = ctx.input(|input| input.viewport().monitor_size);
+            let position = monitor.map_or(egui::pos2(16.0, 16.0), status_pill_position);
+            let status = self.ui_state.scan.clone();
+            ctx.show_viewport_deferred(
+                egui::ViewportId::from_hash_of("wfinfo-status"),
+                overlay_viewport("WFinfo-rs Status")
+                    .with_position(position)
+                    .with_inner_size(STATUS_PILL_SIZE),
+                move |viewport_ui, _class| {
+                    let view = status.view(Instant::now());
+                    if let Some(next) = view.next_change {
+                        viewport_ui.ctx().request_repaint_after(next);
+                    }
+                    egui::CentralPanel::no_frame().show(viewport_ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        widgets::status_pill(ui, &view);
+                    });
+                },
+            );
+        }
+
+        if self.snapit_overlay_since.is_some()
+            && let Ok(snapit_app) = self.snapit_app.lock()
+            && let Some(capture) = snapit_app.capture()
+            && !capture.result.items.is_empty()
+        {
+            let labels = self
+                .inventory
+                .read(|inventory| tile_labels(capture, inventory, &self.database));
+            let (position, size) = overlay_bounds(capture);
+            // Native Wayland ignores window positions and "always on top"; the app runs on
+            // X11/XWayland where it can (see `prefer_x11_backend`) so the labels line up.
+            let labels_builder = overlay_viewport("WFinfo-rs Snap-it Labels")
+                .with_position(position)
+                .with_inner_size(size);
+
+            ctx.show_viewport_deferred(
+                egui::ViewportId::from_hash_of("wfinfo-snapit-overlay"),
+                labels_builder,
+                move |viewport_ui, _class| {
+                    egui::CentralPanel::no_frame()
+                        .show(viewport_ui, |ui| draw_tile_labels(ui, &labels));
+                },
+            );
+        }
+
+        if self.overlay_active {
+            let overlay_snapshot = self.overlay_state.clone();
+            let overlay_builder = overlay_viewport("WFinfo-rs Overlay")
+                .with_position(REWARD_OVERLAY_POSITION)
+                .with_inner_size(overlay_size(overlay_snapshot.rewards.len()));
+
+            ctx.show_viewport_deferred(
+                egui::ViewportId::from_hash_of("wfinfo-overlay"),
+                overlay_builder,
+                move |viewport_ui, _class| {
+                    egui::CentralPanel::no_frame()
+                        .frame(egui::Frame::NONE.inner_margin(8))
+                        .show(viewport_ui, |ui| draw_overlay(ui, &overlay_snapshot));
+                },
+            );
+        }
+    }
 }
 
 impl eframe::App for MainApp {
@@ -210,7 +603,7 @@ impl eframe::App for MainApp {
         };
 
         if did_update {
-            self.overlay_active = self.overlay_enabled;
+            self.overlay_active = self.overlay_enabled && !self.overlay_state.rewards.is_empty();
             ctx.request_repaint();
             debug!(
                 "Main UI received update: rewards_count={}, rewards={:?}, last_update_elapsed={:?}",
@@ -241,286 +634,41 @@ impl eframe::App for MainApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+        ui.painter().rect_filled(ui.max_rect(), 0.0, palette::BG);
 
         // The inventory may have changed in the inventory window since `logic` ran.
         self.sync_ownership();
 
-        egui::Frame::central_panel(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("WFinfo-rs");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Settings").clicked() {
-                        self.ui_state.open_settings();
-                        self.settings_open.store(true, Ordering::SeqCst);
-                    }
-                    if ui
-                        .button("Market")
-                        .on_hover_text("Your warframe.market orders")
-                        .clicked()
-                    {
-                        self.market_open.store(true, Ordering::SeqCst);
-                    }
-                    if ui.button("Inventory").clicked() {
-                        self.inventory_open.store(true, Ordering::SeqCst);
-                    }
-                    if ui
-                        .button("Snap-it")
-                        .on_hover_text("Results of the last inventory scan")
-                        .clicked()
-                    {
-                        self.snapit_open.store(true, Ordering::SeqCst);
-                    }
-                });
+        let view = self.ui_state.scan.view(Instant::now());
+        if let Some(next) = view.next_change {
+            ui.ctx().request_repaint_after(next);
+        }
+
+        egui::Panel::top("main-header")
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
+            )
+            .show(ui, |ui| self.draw_header(ui));
+
+        egui::Panel::bottom("main-status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| self.draw_status_strip(ui, &view));
+
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.inner_margin(16))
+            .show(ui, |ui| {
+                self.draw_errors(ui);
+                self.draw_last_capture(ui);
             });
 
-            ui.horizontal(|ui| {
-                ui.label("Status:");
-                ui.strong(self.ui_state.detection.status_label());
-                ui.separator();
-                ui.label("Capture:");
-                ui.strong(self.window_capture_state.status_label());
-                ui.separator();
-                if ui
-                    .checkbox(&mut self.overlay_enabled, "Overlay enabled")
-                    .changed()
-                    && !self.overlay_enabled
-                {
-                    self.overlay_active = false;
-                    self.overlay_state.rewards.clear();
-                    ui.ctx().request_repaint();
-                }
-            });
-
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                ui.label("Window:");
-                let response = ui.text_edit_singleline(&mut self.window_title_input);
-                if response.changed() && self.capture_mode == CaptureMode::Window {
-                    debug!("Window title changed to {}", self.window_title_input);
-                    let new_title = self.window_title_input.trim().to_string();
-                    self.window_title_state.set(new_title.clone());
-                    self.window_capture_state.set_not_found(new_title);
-                } else if response.changed() {
-                    let new_title = self.window_title_input.trim().to_string();
-                    self.window_title_state.set(new_title);
-                }
-
-                if self.capture_mode == CaptureMode::Window && ui.button("Refresh").clicked() {
-                    let current_title = self.window_title_state.get();
-                    find_window_by_title(&current_title, &self.window_capture_state);
-                } else if self.capture_mode == CaptureMode::Monitor
-                    && ui.button("Refresh").clicked()
-                {
-                    self.window_capture_state
-                        .set_found("Primary Monitor".to_string());
-                }
-            });
-
-            if let Some(error) = &self.ui_state.last_error {
-                ui.colored_label(egui::Color32::RED, error);
-            }
-            if let Some(error) = self.inventory.last_error() {
-                ui.colored_label(egui::Color32::RED, error);
-            }
-
-            ui.separator();
-
-            egui::CollapsingHeader::new("Last capture result")
-                .default_open(true)
-                .show(ui, |ui| match self.last_capture_state.rewards() {
-                    Some([]) => {
-                        ui.label("The last capture did not contain any rewards.");
-                    }
-                    Some(rewards) => draw_reward_list(ui, rewards, Some(&self.inventory)),
-                    None => {
-                        ui.label("No capture result yet.");
-                    }
-                });
-
-            if self.settings_open.load(Ordering::SeqCst) {
-                let settings_open = self.settings_open.clone();
-                let settings_app = self.settings_app.clone();
-                let settings_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-rs Settings")
-                    .with_inner_size([800.0, 500.0]);
-
-                ui.ctx().show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("wfinfo-settings"),
-                    settings_builder,
-                    move |viewport_ui, _class| {
-                        if viewport_ui
-                            .ctx()
-                            .input(|input| input.viewport().close_requested())
-                        {
-                            settings_open.store(false, Ordering::SeqCst);
-                            viewport_ui.ctx().request_repaint();
-                            return;
-                        }
-
-                        egui::CentralPanel::default().show(viewport_ui, |ui| {
-                            match settings_app.lock() {
-                                Ok(mut settings_app) => settings_app.ui(ui),
-                                Err(_) => {
-                                    ui.colored_label(
-                                        egui::Color32::RED,
-                                        "Settings UI state is unavailable",
-                                    );
-                                }
-                            }
-                        });
-                    },
-                );
-            }
-
-            if self.inventory_open.load(Ordering::SeqCst) {
-                let inventory_open = self.inventory_open.clone();
-                let inventory_app = self.inventory_app.clone();
-                let inventory_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-rs Inventory")
-                    .with_inner_size([1120.0, 720.0]);
-
-                ui.ctx().show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("wfinfo-inventory"),
-                    inventory_builder,
-                    move |viewport_ui, _class| {
-                        if viewport_ui
-                            .ctx()
-                            .input(|input| input.viewport().close_requested())
-                        {
-                            inventory_open.store(false, Ordering::SeqCst);
-                            viewport_ui.ctx().request_repaint();
-                            return;
-                        }
-
-                        egui::CentralPanel::default().show(viewport_ui, |ui| {
-                            match inventory_app.lock() {
-                                Ok(mut inventory_app) => inventory_app.ui(ui),
-                                Err(_) => {
-                                    ui.colored_label(
-                                        egui::Color32::RED,
-                                        "Inventory UI state is unavailable",
-                                    );
-                                }
-                            }
-                        });
-                    },
-                );
-            }
-
-            if self.market_open.load(Ordering::SeqCst) {
-                let market_open = self.market_open.clone();
-                let market_app = self.market_app.clone();
-                let market_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-rs Market")
-                    .with_inner_size([820.0, 560.0]);
-
-                ui.ctx().show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("wfinfo-market"),
-                    market_builder,
-                    move |viewport_ui, _class| {
-                        if viewport_ui
-                            .ctx()
-                            .input(|input| input.viewport().close_requested())
-                        {
-                            market_open.store(false, Ordering::SeqCst);
-                            viewport_ui.ctx().request_repaint();
-                            return;
-                        }
-
-                        egui::CentralPanel::default().show(viewport_ui, |ui| {
-                            match market_app.lock() {
-                                Ok(mut market_app) => market_app.ui(ui),
-                                Err(_) => {
-                                    ui.colored_label(
-                                        egui::Color32::RED,
-                                        "Market UI state is unavailable",
-                                    );
-                                }
-                            }
-                        });
-                    },
-                );
-            }
-
-            if self.snapit_open.load(Ordering::SeqCst) {
-                let snapit_open = self.snapit_open.clone();
-                let snapit_app = self.snapit_app.clone();
-                let snapit_builder = egui::ViewportBuilder::default()
-                    .with_title("WFinfo-rs Snap-it")
-                    .with_inner_size([760.0, 520.0]);
-
-                ui.ctx().show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("wfinfo-snapit"),
-                    snapit_builder,
-                    move |viewport_ui, _class| {
-                        if viewport_ui
-                            .ctx()
-                            .input(|input| input.viewport().close_requested())
-                        {
-                            snapit_open.store(false, Ordering::SeqCst);
-                            viewport_ui.ctx().request_repaint();
-                            return;
-                        }
-
-                        egui::CentralPanel::default().show(viewport_ui, |ui| {
-                            match snapit_app.lock() {
-                                Ok(mut snapit_app) => snapit_app.ui(ui),
-                                Err(_) => {
-                                    ui.colored_label(
-                                        egui::Color32::RED,
-                                        "Snap-it UI state is unavailable",
-                                    );
-                                }
-                            }
-                        });
-                    },
-                );
-            }
-
-            if self.overlay_enabled
-                && self.snapit_overlay_since.is_some()
-                && let Ok(snapit_app) = self.snapit_app.lock()
-                && let Some(capture) = snapit_app.capture()
-                && !capture.result.items.is_empty()
-            {
-                let labels = self
-                    .inventory
-                    .read(|inventory| tile_labels(capture, inventory, &self.database));
-                let (position, size) = overlay_bounds(capture);
-                // Native Wayland ignores window positions and "always on top"; the app runs on
-                // X11/XWayland where it can (see `prefer_x11_backend`) so the labels line up.
-                let labels_builder = overlay_viewport("WFinfo-rs Snap-it Labels")
-                    .with_position(position)
-                    .with_inner_size(size);
-
-                ui.ctx().show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("wfinfo-snapit-overlay"),
-                    labels_builder,
-                    move |viewport_ui, _class| {
-                        egui::CentralPanel::default()
-                            .frame(egui::Frame::NONE)
-                            .show(viewport_ui, |ui| draw_tile_labels(ui, &labels));
-                    },
-                );
-            }
-
-            if self.overlay_enabled && self.overlay_active {
-                let overlay_snapshot = self.overlay_state.clone();
-                let overlay_builder = overlay_viewport("WFinfo-rs Overlay");
-
-                ui.ctx().show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("wfinfo-overlay"),
-                    overlay_builder,
-                    move |viewport_ui, _class| {
-                        egui::CentralPanel::default().show(viewport_ui, |ui| {
-                            draw_overlay(ui, &overlay_snapshot);
-                        });
-                    },
-                );
-            }
-        });
+        let ctx = ui.ctx().clone();
+        self.show_tool_windows(&ctx);
+        self.show_overlays(&ctx, view.shows_in_game());
     }
 }
