@@ -177,8 +177,10 @@ impl SnapItApp {
                         },
                     );
                 });
-                if let Some(error) = self.inventory.last_error() {
-                    widgets::banner(ui, Tone::Error, &error);
+                if let Some(error) = self.inventory.last_error()
+                    && widgets::banner(ui, Tone::Error, &error)
+                {
+                    self.inventory.clear_error();
                 }
             });
 

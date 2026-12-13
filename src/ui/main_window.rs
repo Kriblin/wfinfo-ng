@@ -87,6 +87,18 @@ const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Size of the status pill over the game.
 const STATUS_PILL_SIZE: egui::Vec2 = egui::vec2(400.0, 44.0);
 
+/// Top-left corner of the reward cards over the game.
+const REWARD_OVERLAY_POSITION: egui::Pos2 = egui::pos2(0.0, 0.0);
+
+/// Where the status pill goes: centred at the top, but right of the widest reward overlay so it
+/// never covers a card, and inside the monitor.
+fn status_pill_position(monitor: egui::Vec2) -> egui::Pos2 {
+    let centred = (monitor.x - STATUS_PILL_SIZE.x) / 2.0;
+    let clear_of_rewards = REWARD_OVERLAY_POSITION.x + overlay_size(4).x + 16.0;
+    let last_on_screen = (monitor.x - STATUS_PILL_SIZE.x - 16.0).max(0.0);
+    egui::pos2(centred.max(clear_of_rewards).min(last_on_screen), 16.0)
+}
+
 /// A secondary window of the app, such as the inventory.
 struct ToolWindow<A> {
     id: &'static str,
@@ -391,6 +403,7 @@ impl MainApp {
         widgets::section_label(ui, "Last relic");
         ui.add_space(4.0);
         let scan_hint = [(self.scan_hotkey.as_str(), "scan now")];
+        let log_problem = self.ui_state.scan.log_problem();
         match self.last_capture_state.rewards() {
             Some([]) => widgets::empty_state(
                 ui,
@@ -405,6 +418,15 @@ impl MainApp {
                         draw_reward_list(ui, rewards, Some(&self.inventory))
                     });
             }
+            None if log_problem.is_some() => widgets::empty_state(
+                ui,
+                "No relic yet",
+                &format!(
+                    "Could not read the game log: {}. Check its path in Settings.",
+                    log_problem.as_deref().unwrap_or_default()
+                ),
+                &scan_hint,
+            ),
             None if self.ui_state.scan.log_watched() => widgets::empty_state(
                 ui,
                 "No relic yet",
@@ -480,9 +502,7 @@ impl MainApp {
 
         if show_status {
             let monitor = ctx.input(|input| input.viewport().monitor_size);
-            let position = monitor.map_or(egui::pos2(16.0, 16.0), |monitor| {
-                egui::pos2((monitor.x - STATUS_PILL_SIZE.x) / 2.0, 16.0)
-            });
+            let position = monitor.map_or(egui::pos2(16.0, 16.0), status_pill_position);
             let status = self.ui_state.scan.clone();
             ctx.show_viewport_deferred(
                 egui::ViewportId::from_hash_of("wfinfo-status"),
@@ -530,6 +550,7 @@ impl MainApp {
         if self.overlay_active {
             let overlay_snapshot = self.overlay_state.clone();
             let overlay_builder = overlay_viewport("WFinfo-rs Overlay")
+                .with_position(REWARD_OVERLAY_POSITION)
                 .with_inner_size(overlay_size(overlay_snapshot.rewards.len()));
 
             ctx.show_viewport_deferred(

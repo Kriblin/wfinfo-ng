@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{Config, app_dir},
-    database::{Database, PrimeSet, cache::temp_file_path},
+    database::{Database, PrimeSet, SetPart, cache::temp_file_path},
 };
 
 pub const INVENTORY_FILE_NAME: &str = "inventory.json";
@@ -105,12 +105,17 @@ impl Inventory {
         })
     }
 
+    /// Whether `part` is owned in the quantity its set requires.
+    pub fn part_complete(&self, part: &SetPart) -> bool {
+        self.owned(&part.name) >= part.required
+    }
+
     /// Number of parts of `set` that are owned in the required quantity, and the number of parts.
     pub fn set_progress(&self, set: &PrimeSet) -> (usize, usize) {
         let complete = set
             .parts
             .iter()
-            .filter(|part| self.owned(&part.name) >= part.required)
+            .filter(|part| self.part_complete(part))
             .count();
         (complete, set.parts.len())
     }

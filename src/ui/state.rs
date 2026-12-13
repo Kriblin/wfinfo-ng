@@ -192,9 +192,20 @@ pub const RESULT_HOLD: Duration = Duration::from_secs(4);
 /// How often an animated countdown is repainted.
 const COUNTDOWN_FRAME: Duration = Duration::from_millis(100);
 
+/// Whether the game log is watched for reward screens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum LogWatch {
+    /// No game log is configured.
+    #[default]
+    NotSet,
+    Watching,
+    /// A game log is configured but cannot be watched.
+    Failed(String),
+}
+
 #[derive(Debug, Default)]
 struct ScanStatusInner {
-    log_watched: bool,
+    log: LogWatch,
     screen_since: Option<Instant>,
     scanning: Option<(Instant, ScanKind)>,
     last: Option<(Instant, ScanKind, ScanOutcome)>,
@@ -230,8 +241,14 @@ impl ScanStatus {
     }
 
     /// The game log is being watched, so reward screens are found automatically.
-    pub fn set_log_watched(&self, watched: bool) {
-        self.change(|inner| inner.log_watched = watched);
+    pub fn set_log_watching(&self) {
+        self.change(|inner| inner.log = LogWatch::Watching);
+    }
+
+    /// The configured game log cannot be watched (anymore).
+    pub fn set_log_failed(&self, error: impl Into<String>) {
+        let error = error.into();
+        self.change(|inner| inner.log = LogWatch::Failed(error));
     }
 
     pub fn screen_opened(&self, now: Instant) {
@@ -259,8 +276,17 @@ impl ScanStatus {
     pub fn log_watched(&self) -> bool {
         self.inner
             .lock()
-            .map(|inner| inner.log_watched)
+            .map(|inner| inner.log == LogWatch::Watching)
             .unwrap_or(false)
+    }
+
+    /// Why the configured game log is not watched, if it failed.
+    pub fn log_problem(&self) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        match &inner.log {
+            LogWatch::Failed(error) => Some(error.clone()),
+            LogWatch::NotSet | LogWatch::Watching => None,
+        }
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -321,7 +347,12 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
 
     if let Some((at, kind, outcome)) = &inner.last {
         let age = now.saturating_duration_since(*at);
-        if age < RESULT_HOLD {
+        // A reward scan of the open screen stays shown until the screen closes: no other scan
+        // follows for it.
+        let scanned_this_screen = *kind != ScanKind::SnapIt
+            && screen_age.is_some()
+            && inner.screen_since.is_some_and(|since| *at >= since);
+        if age < RESULT_HOLD || scanned_this_screen {
             let parts = if *kind == ScanKind::SnapIt {
                 "PART"
             } else {
@@ -355,7 +386,11 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
                 label,
                 detail,
                 countdown,
-                next_change: animate(Some(RESULT_HOLD - age)),
+                next_change: if scanned_this_screen {
+                    animate(screen_expiry)
+                } else {
+                    animate(Some(RESULT_HOLD - age))
+                },
             };
         }
     }
@@ -372,14 +407,22 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
         };
     }
 
-    let (label, detail) = if inner.log_watched {
-        ("WATCHING", "Waiting for a reward screen")
-    } else {
-        ("HOTKEY ONLY", "Game log not set: scans start by hotkey")
+    let (tone, label, detail) = match inner.log {
+        LogWatch::Watching => (Tone::Neutral, "WATCHING", "Waiting for a reward screen"),
+        LogWatch::NotSet => (
+            Tone::Neutral,
+            "HOTKEY ONLY",
+            "Game log not set: scans start by hotkey",
+        ),
+        LogWatch::Failed(_) => (
+            Tone::Working,
+            "LOG NOT WATCHED",
+            "Game log unreadable: scans start by hotkey",
+        ),
     };
     StatusView {
         stage: ScanStage::Waiting,
-        tone: Tone::Neutral,
+        tone,
         glyph: "●",
         label: label.to_string(),
         detail: detail.to_string(),
@@ -572,9 +615,20 @@ mod tests {
         assert_eq!(view.label, "HOTKEY ONLY");
         assert!(!view.shows_in_game());
 
-        status.set_log_watched(true);
+        status.set_log_watching();
         assert_eq!(status.view(now).label, "WATCHING");
         assert_eq!(status.view(now).next_change, None);
+        assert!(status.log_watched());
+
+        status.set_log_failed("File watcher stopped");
+        let view = status.view(now);
+        assert_eq!(view.label, "LOG NOT WATCHED");
+        assert_eq!(view.tone, Tone::Working);
+        assert!(!status.log_watched());
+        assert_eq!(
+            status.log_problem().as_deref(),
+            Some("File watcher stopped")
+        );
     }
 
     #[test]
@@ -603,11 +657,28 @@ mod tests {
         assert_eq!(view.tone, Tone::Success);
         assert_eq!(view.label, "4 REWARDS");
 
-        // The result is held, then the open screen shows again until it closes.
-        let view = view_at(&status, start, 9.5);
-        assert_eq!(view.stage, ScanStage::Screen);
+        // The result stays while the screen is open, past the usual hold.
+        let view = view_at(&status, start, 11.0);
+        assert_eq!(view.stage, ScanStage::Result);
+        assert_eq!(view.label, "4 REWARDS");
+        assert!(view.next_change.is_some());
         status.screen_closed();
-        assert_eq!(view_at(&status, start, 10.0).stage, ScanStage::Waiting);
+        assert_eq!(view_at(&status, start, 11.5).stage, ScanStage::Waiting);
+    }
+
+    #[test]
+    fn scan_status_does_not_hold_an_earlier_result_for_a_new_screen() {
+        let status = ScanStatus::new();
+        let start = Instant::now();
+
+        status.scanning(ScanKind::Manual, start);
+        status.finished(ScanOutcome::Found(2), start);
+        status.screen_opened(start + Duration::from_secs(1));
+
+        assert_eq!(view_at(&status, start, 2.0).stage, ScanStage::Result);
+        let view = view_at(&status, start, 5.0);
+        assert_eq!(view.stage, ScanStage::Screen);
+        assert_eq!(view.detail, "Scan starts in a moment");
     }
 
     #[test]

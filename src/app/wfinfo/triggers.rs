@@ -134,6 +134,7 @@ pub(super) fn log_watcher(
         Ok(position) => position,
         Err(err) => {
             error!("Failed to open file {}: {}", path.display(), err);
+            status.set_log_failed(format!("Cannot open {}: {err}", path.display()));
             return;
         }
     };
@@ -148,20 +149,22 @@ pub(super) fn log_watcher(
             Ok(watcher) => watcher,
             Err(err) => {
                 error!("Failed to create file watcher: {}", err);
+                status.set_log_failed(format!("Cannot create a file watcher: {err}"));
                 return;
             }
         };
 
         if let Err(err) = watcher.watch(&path, RecursiveMode::NonRecursive) {
             error!("Failed to watch file {}: {}", path.display(), err);
+            status.set_log_failed(format!("Cannot watch {}: {err}", path.display()));
             return;
         }
-        status.set_log_watched(true);
+        status.set_log_watching();
 
         let mut tracker = RewardScreenTracker {
             open_since: None,
             state: screen_state,
-            status,
+            status: status.clone(),
         };
         loop {
             match receiver.recv() {
@@ -205,6 +208,7 @@ pub(super) fn log_watcher(
                 }
                 Err(err) => {
                     error!("File watcher channel closed, stopping log watcher: {}", err);
+                    status.set_log_failed("The log watcher stopped");
                     break;
                 }
             }

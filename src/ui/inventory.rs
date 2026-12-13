@@ -791,7 +791,7 @@ impl InventoryApp {
 fn part_flags(set: &PrimeSet, inventory: &Inventory) -> Vec<bool> {
     set.parts
         .iter()
-        .map(|part| inventory.owned(&part.name) >= part.required)
+        .map(|part| inventory.part_complete(part))
         .collect()
 }
 

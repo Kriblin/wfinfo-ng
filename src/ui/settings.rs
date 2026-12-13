@@ -167,6 +167,8 @@ pub struct SettingsApp {
     state: SettingsState,
     /// The settings as last loaded or saved, to tell whether there are unsaved changes.
     saved: SettingsState,
+    /// The config file could not be read, so Save stays enabled to write the shown values.
+    config_load_failed: bool,
     section: Section,
     status: Option<(Tone, String)>,
     config_path_hint: Option<String>,
@@ -181,16 +183,26 @@ impl SettingsApp {
         let config_path_hint = Config::get_config_file_path()
             .ok()
             .map(|path| path.display().to_string());
-        let config = Config::load().unwrap_or_else(|err| {
-            eprintln!("Failed to load config: {err}");
-            Config::default()
-        });
+        let (config, status) = match Config::load() {
+            Ok(config) => (config, None),
+            Err(err) => {
+                eprintln!("Failed to load config: {err}");
+                (
+                    Config::default(),
+                    Some((
+                        Tone::Error,
+                        format!("Could not read the config: {err}. Save writes the values shown."),
+                    )),
+                )
+            }
+        };
         let state = SettingsState::from_config(&config);
         Self {
             saved: state.clone(),
             state,
+            config_load_failed: status.is_some(),
             section: Section::Detection,
-            status: None,
+            status,
             config_path_hint,
             database_refresh_result: database_cache_status(&config).ok(),
             database_refresh_receiver: None,
@@ -292,18 +304,28 @@ impl SettingsApp {
     }
 
     fn draw_footer(&mut self, ui: &mut egui::Ui) {
-        let dirty = self.state != self.saved;
+        let dirty = self.state != self.saved || self.config_load_failed;
         ui.horizontal(|ui| {
-            if dirty {
-                ui.label(egui::RichText::new("●").color(palette::AMBER));
-                ui.label(egui::RichText::new("Unsaved changes").color(palette::AMBER));
-            } else if let Some((tone, text)) = &self.status {
-                let color = if *tone == Tone::Neutral {
+            let status_label = |ui: &mut egui::Ui, tone: Tone, text: &str| {
+                let color = if tone == Tone::Neutral {
                     palette::MUTED
                 } else {
                     tone.color()
                 };
                 ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+            };
+            if dirty {
+                ui.label(egui::RichText::new("●").color(palette::AMBER));
+                ui.label(egui::RichText::new("Unsaved changes").color(palette::AMBER));
+                // A success message is stale once the form changes; errors and progress are not.
+                if let Some((tone, text)) = &self.status
+                    && *tone != Tone::Success
+                {
+                    ui.label(egui::RichText::new("·").color(palette::MUTED));
+                    status_label(ui, *tone, text);
+                }
+            } else if let Some((tone, text)) = &self.status {
+                status_label(ui, *tone, text);
             } else {
                 ui.label(
                     egui::RichText::new("Changes apply after a restart.").color(palette::MUTED),
@@ -349,6 +371,7 @@ impl SettingsApp {
                             egui::DragValue::new(&mut state.capture_delay_ms)
                                 .speed(50)
                                 .range(0..=10_000)
+                                .clamp_existing_to_range(false)
                                 .suffix(" ms"),
                         )
                     },
@@ -478,6 +501,7 @@ impl SettingsApp {
             Ok(()) => match config.save() {
                 Ok(()) => {
                     self.saved = self.state.clone();
+                    self.config_load_failed = false;
                     (
                         Tone::Success,
                         "Saved. Changes apply after a restart.".to_string(),
