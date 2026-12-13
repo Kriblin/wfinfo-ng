@@ -6,15 +6,17 @@ compile_error!(
 );
 
 pub mod app;
-pub mod capture;
-pub mod config;
-pub mod database;
-pub mod error;
-pub mod inventory;
-pub mod market;
-pub mod models;
-pub mod ocr;
-pub mod snapit;
-pub mod statistics;
-pub mod theme;
-pub mod ui;
+mod capture;
+mod config;
+mod database;
+mod error;
+mod inventory;
+mod market;
+mod models;
+mod ocr;
+mod snapit;
+mod statistics;
+mod theme;
+mod ui;
+
+pub use config::{Args, Command};

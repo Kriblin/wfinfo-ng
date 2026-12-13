@@ -26,6 +26,7 @@ impl HslRange<OrderedFloat<f32>> {
     }
 }
 
+#[cfg(feature = "dev-tools")]
 impl HslRange<f32> {
     pub fn to_ordered(&self) -> HslRange<OrderedFloat<f32>> {
         HslRange {

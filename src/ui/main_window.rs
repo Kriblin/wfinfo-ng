@@ -642,8 +642,7 @@ impl eframe::App for MainApp {
             }
         }
 
-        let did_update = if let Ok(RewardScan { mut rewards, .. }) = self.reward_receiver.try_recv()
-        {
+        let did_update = if let Ok(RewardScan { mut rewards }) = self.reward_receiver.try_recv() {
             refresh_ownership(&mut rewards, &self.database, &self.inventory);
             self.last_capture_state.update(rewards.clone());
             self.overlay_state.set_rewards(rewards);

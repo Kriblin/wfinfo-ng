@@ -289,13 +289,6 @@ impl ScanStatus {
         }
     }
 
-    pub fn is_scanning(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|inner| inner.scanning.is_some())
-            .unwrap_or(false)
-    }
-
     pub fn view(&self, now: Instant) -> StatusView {
         let Ok(inner) = self.inner.lock() else {
             return StatusView {
@@ -646,13 +639,11 @@ mod tests {
         assert!((countdown - 0.8).abs() < 0.001, "{countdown}");
 
         status.scanning(ScanKind::Reward, start + Duration::from_secs(4));
-        assert!(status.is_scanning());
         let view = view_at(&status, start, 4.5);
         assert_eq!(view.stage, ScanStage::Scanning);
         assert!(view.countdown.is_some());
 
         status.finished(ScanOutcome::Found(4), start + Duration::from_secs(5));
-        assert!(!status.is_scanning());
         let view = view_at(&status, start, 6.0);
         assert_eq!(view.stage, ScanStage::Result);
         assert_eq!(view.tone, Tone::Success);

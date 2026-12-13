@@ -1,8 +1,5 @@
 use clap::Parser;
-use wfinfo::{
-    app,
-    config::{Args, Command},
-};
+use wfinfo::{Args, Command, app};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = Args::parse();

@@ -67,6 +67,7 @@ impl Tone {
 }
 
 /// WCAG 2 contrast ratio between two opaque colors, from 1 to 21.
+#[cfg(test)]
 pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
     fn channel(value: u8) -> f32 {
         let c = value as f32 / 255.0;

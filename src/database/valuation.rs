@@ -1,4 +1,4 @@
-use log::{error, warn};
+use log::error;
 
 use crate::{
     error::Result,
@@ -25,23 +25,6 @@ impl Database {
         Ok(Bucket::new(items))
     }
 
-    pub fn single_relic_value(&self, relic: &Relic, refinement: Refinement) -> f32 {
-        relic
-            .rewards()
-            .into_iter()
-            .map(|(name, reward_type)| {
-                let platinum = match self.find_item_exact(name) {
-                    Ok(item) => item.platinum,
-                    Err(err) => {
-                        warn!("Failed to find item {name}: {err}");
-                        0.0
-                    }
-                };
-                platinum * refinement.chance(reward_type)
-            })
-            .sum()
-    }
-
     pub fn shared_relic_value(
         &self,
         relic: &Relic,
@@ -57,6 +40,9 @@ impl Database {
         }
     }
 
+    /// Exact value of the best of four relics by enumerating every outcome; the reference
+    /// `shared_relic_value` is tested against.
+    #[cfg(test)]
     pub fn shared_relic_value_bruteforce(
         &self,
         relic: &Relic,
@@ -70,7 +56,7 @@ impl Database {
                 let platinum = match self.find_item_exact(name) {
                     Ok(item) => item.platinum,
                     Err(err) => {
-                        warn!("Failed to find item {name}: {err}");
+                        log::warn!("Failed to find item {name}: {err}");
                         0.0
                     }
                 };

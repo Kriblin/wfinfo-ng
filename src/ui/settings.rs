@@ -1,10 +1,5 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
-};
+use std::{path::PathBuf, sync::mpsc, thread};
 
-use anyhow::Result;
 use eframe::egui;
 
 use crate::{
@@ -143,17 +138,6 @@ impl SettingsState {
             market_crossplay: self.market_crossplay,
             auto_add: self.auto_add,
         }
-    }
-
-    pub fn save_to_file(&self, path: &Path) -> Result<()> {
-        let config = self.to_config();
-        config.save_to_file(path)
-    }
-
-    pub fn save_to_default_location(&self) -> Result<PathBuf> {
-        let config = self.to_config();
-        config.save()?;
-        Config::get_config_file_path()
     }
 
     fn parse_optional_path(value: &str) -> Option<PathBuf> {
@@ -819,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn save_to_file_writes_config_toml() {
+    fn saved_settings_round_trip_through_config_toml() {
         let config = Config {
             game_log_file_path: Some(PathBuf::from("/tmp/EE.log")),
             window_name: "WarframeTest".to_string(),
@@ -841,7 +825,7 @@ mod tests {
         let dir = unique_temp_dir();
         let path = dir.join("config.toml");
 
-        state.save_to_file(&path).expect("save failed");
+        state.to_config().save_to_file(&path).expect("save failed");
 
         let loaded = Config::load_from_file(&path).expect("load failed");
         assert_eq!(loaded.window_name, config.window_name);

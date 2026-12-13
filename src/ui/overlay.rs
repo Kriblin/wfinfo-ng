@@ -1,13 +1,10 @@
 use eframe::egui;
-use log::debug;
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::{
     database::Database,
     inventory::Ownership,
     ui::{
-        auto_add::RewardScreen,
         state::InventoryState,
         theme::{
             self, Tone, palette,
@@ -37,8 +34,6 @@ pub struct Reward {
 #[derive(Clone, Debug)]
 pub struct RewardScan {
     pub rewards: Vec<Reward>,
-    /// Where the screen was captured, to tell which card was clicked.
-    pub screen: RewardScreen,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,36 +50,6 @@ impl OverlayState {
     pub fn set_rewards(&mut self, rewards: Vec<Reward>) {
         self.rewards = rewards;
         self.last_update = Some(Instant::now());
-    }
-
-    pub fn try_receive(&mut self, receiver: &Receiver<Vec<Reward>>) -> bool {
-        let mut did_update = false;
-        while let Ok(rewards) = receiver.try_recv() {
-            self.rewards = rewards;
-            self.last_update = Some(Instant::now());
-            did_update = true;
-        }
-        did_update
-    }
-
-    pub fn clear_if_timed_out(&mut self, timeout: Duration) {
-        if let Some(last_update) = self.last_update {
-            let elapsed = last_update.elapsed();
-            if elapsed > timeout {
-                debug!(
-                    "Overlay timed out: elapsed={:?} > timeout={:?}, clearing rewards_count={}",
-                    elapsed,
-                    timeout,
-                    self.rewards.len()
-                );
-                self.rewards.clear();
-                self.last_update = None;
-            }
-        }
-    }
-
-    pub fn is_visible(&self) -> bool {
-        !self.rewards.is_empty()
     }
 }
 
@@ -269,56 +234,6 @@ fn draw_inventory_buttons(ui: &mut egui::Ui, reward: &Reward, inventory: &Invent
     });
 }
 
-pub struct OverlayApp {
-    state: OverlayState,
-    receiver: Receiver<Vec<Reward>>,
-}
-
-impl OverlayApp {
-    pub fn new(receiver: Receiver<Vec<Reward>>) -> Self {
-        Self {
-            state: OverlayState::new(),
-            receiver,
-        }
-    }
-}
-
-impl eframe::App for OverlayApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let did_update = self.state.try_receive(&self.receiver);
-
-        if did_update {
-            ctx.request_repaint();
-            debug!(
-                "Overlay received update: rewards_count={}, rewards={:?}, last_update_elapsed={:?}",
-                self.state.rewards.len(),
-                self.state.rewards,
-                self.state.last_update.map(|t| t.elapsed()),
-            );
-        }
-
-        if self.state.is_visible()
-            && let Some(last_update) = self.state.last_update
-        {
-            let timeout = Duration::from_secs(10);
-            if last_update.elapsed() >= timeout {
-                self.state.rewards.clear();
-                ctx.request_repaint();
-            } else {
-                ctx.request_repaint_after(timeout - last_update.elapsed());
-            }
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        draw_overlay(ui, &self.state);
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,26 +252,6 @@ mod tests {
             slot: 0,
         }];
         state.set_rewards(rewards.clone());
-        assert_eq!(state.rewards, rewards);
-    }
-
-    #[test]
-    fn test_receiver_updates_rewards() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut state = OverlayState::new();
-        let rewards = vec![Reward {
-            name: "Test Item".to_string(),
-            item_name: "Test Item".to_string(),
-            ownership: None,
-            platinum: 10.0,
-            ducats: 15,
-            is_best: true,
-            set_info: "".to_string(),
-            slot: 0,
-        }];
-        tx.send(rewards.clone()).unwrap();
-
-        state.try_receive(&rx);
         assert_eq!(state.rewards, rewards);
     }
 
@@ -417,26 +312,5 @@ mod tests {
             })
         );
         assert_eq!(rewards[1].ownership, None);
-    }
-
-    #[test]
-    fn test_timeout_clears_rewards() {
-        let mut state = OverlayState::new();
-        state.rewards = vec![Reward {
-            name: "Test Item".to_string(),
-            item_name: "Test Item".to_string(),
-            ownership: None,
-            platinum: 10.0,
-            ducats: 15,
-            is_best: true,
-            set_info: "".to_string(),
-            slot: 0,
-        }];
-        state.last_update = Some(Instant::now() - Duration::from_secs(11));
-
-        state.clear_if_timed_out(Duration::from_secs(10));
-
-        assert!(state.rewards.is_empty());
-        assert!(state.last_update.is_none());
     }
 }

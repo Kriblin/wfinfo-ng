@@ -14,12 +14,12 @@ static OCR: Mutex<Option<Tesseract>> = Mutex::new(None);
 
 fn create_tesseract() -> Result<Tesseract> {
     let ocr = Tesseract::new().map_err(|e| {
-        OcrError::InitializationError(format!("Failed to create Tesseract instance: {e}"))
+        OcrError::Initialization(format!("Failed to create Tesseract instance: {e}"))
     })?;
     let datapath = get_tessdata_path();
     debug!("Initializing Tesseract with datapath: {}", datapath);
     ocr.init(&datapath, "eng").map_err(|e| {
-        OcrError::InitializationError(format!(
+        OcrError::Initialization(format!(
             "Could not initialize Tesseract with datapath '{datapath}' (is eng.traineddata installed?): {e}"
         ))
     })?;
@@ -30,7 +30,7 @@ fn create_tesseract() -> Result<Tesseract> {
 pub fn with_ocr<R>(f: impl FnOnce(&Tesseract) -> Result<R>) -> Result<R> {
     let mut guard = OCR
         .lock()
-        .map_err(|e| OcrError::ProcessingError(format!("Failed to lock OCR mutex: {e}")))?;
+        .map_err(|e| OcrError::Processing(format!("Failed to lock OCR mutex: {e}")))?;
     let ocr = match guard.take() {
         Some(ocr) => ocr,
         None => create_tesseract()?,
@@ -77,7 +77,7 @@ pub fn get_tessdata_path() -> String {
 
 pub fn image_to_string(ocr: &Tesseract, image: &DynamicImage) -> Result<String> {
     let buffer = image.as_flat_samples_u8().ok_or_else(|| {
-        OcrError::ImageProcessingError("Failed to convert image to flat samples".to_string())
+        OcrError::ImageProcessing("Failed to convert image to flat samples".to_string())
     })?;
 
     ocr.set_image(
@@ -87,10 +87,10 @@ pub fn image_to_string(ocr: &Tesseract, image: &DynamicImage) -> Result<String> 
         3,
         3 * image.width() as i32,
     )
-    .map_err(|e| OcrError::ProcessingError(format!("Failed to set image: {}", e)))?;
+    .map_err(|e| OcrError::Processing(format!("Failed to set image: {}", e)))?;
 
     ocr.get_utf8_text()
-        .map_err(|e| OcrError::ProcessingError(format!("Failed to get text: {}", e)).into())
+        .map_err(|e| OcrError::Processing(format!("Failed to get text: {}", e)).into())
 }
 
 /// Resolution reported to Tesseract for screenshots.
@@ -138,9 +138,9 @@ fn image_to_words_with_mode(
 ) -> Result<Vec<Word>> {
     let previous_mode = ocr
         .get_page_seg_mode()
-        .map_err(|e| OcrError::ProcessingError(format!("Failed to read segmentation mode: {e}")))?;
+        .map_err(|e| OcrError::Processing(format!("Failed to read segmentation mode: {e}")))?;
     ocr.set_page_seg_mode(mode)
-        .map_err(|e| OcrError::ProcessingError(format!("Failed to set segmentation mode: {e}")))?;
+        .map_err(|e| OcrError::Processing(format!("Failed to set segmentation mode: {e}")))?;
 
     let result = (|| {
         ocr.set_image(
@@ -150,14 +150,14 @@ fn image_to_words_with_mode(
             1,
             image.width() as i32,
         )
-        .map_err(|e| OcrError::ProcessingError(format!("Failed to set image: {e}")))?;
+        .map_err(|e| OcrError::Processing(format!("Failed to set image: {e}")))?;
         // Screenshots carry no resolution; without one Tesseract guesses and logs a warning.
         // The value only applies to this image.
         ocr.set_source_resolution(SCREENSHOT_PPI)
-            .map_err(|e| OcrError::ProcessingError(format!("Failed to set resolution: {e}")))?;
+            .map_err(|e| OcrError::Processing(format!("Failed to set resolution: {e}")))?;
         let tsv = ocr
             .get_tsv_text(0)
-            .map_err(|e| OcrError::ProcessingError(format!("Failed to get TSV text: {e}")))?;
+            .map_err(|e| OcrError::Processing(format!("Failed to get TSV text: {e}")))?;
         Ok(parse_tsv_words(&tsv))
     })();
 

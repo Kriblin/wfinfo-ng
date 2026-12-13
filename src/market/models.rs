@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Envelope<T> {
-    #[serde(default)]
-    pub api_version: Option<String>,
     pub data: Option<T>,
     #[serde(default)]
     pub error: Option<ApiError>,

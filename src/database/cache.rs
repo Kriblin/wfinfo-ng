@@ -54,12 +54,6 @@ pub fn ensure_database_files(config: &Config) -> Result<(PathBuf, PathBuf)> {
     ensure_database_files_with_fetcher(config, fetch_url)
 }
 
-pub fn refresh_database_files(config: &Config) -> Result<(PathBuf, PathBuf)> {
-    let result = refresh_database_files_with_status(config)?;
-    ensure_refresh_succeeded(&result)?;
-    Ok((result.prices.path, result.items.path))
-}
-
 pub fn refresh_database_files_with_status(config: &Config) -> Result<DatabaseRefreshResult> {
     refresh_database_files_with_fetcher(config, fetch_url)
 }
@@ -70,10 +64,6 @@ pub fn database_cache_status(config: &Config) -> Result<DatabaseRefreshResult> {
         prices: cached_file_status(&prices_path, "Price data cache"),
         items: cached_file_status(&items_path, "Filtered item data cache"),
     })
-}
-
-pub fn fetch_prices_and_items() -> Result<(PathBuf, PathBuf)> {
-    refresh_database_files(&Config::default())
 }
 
 pub fn resolve_database_paths(config: &Config) -> Result<(PathBuf, PathBuf)> {
@@ -226,12 +216,6 @@ fn fetch_url(url: &str, etag: Option<&str>) -> Result<FetchResponse> {
         etag,
         body,
     })
-}
-
-fn ensure_refresh_succeeded(result: &DatabaseRefreshResult) -> Result<()> {
-    ensure_file_refresh_succeeded(&result.prices)?;
-    ensure_file_refresh_succeeded(&result.items)?;
-    Ok(())
 }
 
 fn ensure_file_refresh_succeeded(result: &CachedFileRefreshResult) -> Result<()> {

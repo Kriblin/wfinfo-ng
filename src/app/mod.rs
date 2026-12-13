@@ -1,7 +1,10 @@
 pub mod ability_timer;
+#[cfg(feature = "dev-tools")]
 pub mod image;
 pub mod relics;
 pub mod settings;
+#[cfg(feature = "dev-tools")]
 pub mod snapit;
+#[cfg(feature = "dev-tools")]
 pub mod theme_tune;
 pub mod wfinfo;
