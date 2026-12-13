@@ -15,12 +15,13 @@ use crate::{
     config::{CaptureMode, Config},
     database::Database,
     market::MarketHandle,
-    theme::Theme,
     ui::{
+        auto_add::{AutoAddApp, AutoAddState},
         inventory::InventoryApp,
         market::MarketApp,
         overlay::{
-            OverlayState, Reward, draw_overlay, draw_reward_list, overlay_size, refresh_ownership,
+            OverlayState, RewardScan, draw_overlay, draw_reward_list, overlay_size,
+            refresh_ownership,
         },
         settings::SettingsApp,
         snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
@@ -35,7 +36,7 @@ use crate::{
 pub struct MainApp {
     overlay_state: OverlayState,
     last_capture_state: LastCaptureState,
-    reward_receiver: mpsc::Receiver<(Vec<Reward>, Theme, Vec<String>)>,
+    reward_receiver: mpsc::Receiver<RewardScan>,
     ui_state: MainUiState,
     window_title_state: WindowTitleState,
     window_capture_state: WindowCaptureState,
@@ -60,6 +61,9 @@ pub struct MainApp {
     snapit_app: Arc<Mutex<SnapItApp>>,
     /// When the tile labels of the last Snap-it were shown, while they are visible.
     snapit_overlay_since: Option<Instant>,
+    auto_add: AutoAddState,
+    auto_add_open: Arc<AtomicBool>,
+    auto_add_app: Arc<Mutex<AutoAddApp>>,
     last_window_check: std::time::Instant,
 }
 
@@ -158,14 +162,16 @@ impl<A: Send + 'static> ToolWindow<A> {
 }
 
 impl MainApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        reward_receiver: mpsc::Receiver<(Vec<Reward>, Theme, Vec<String>)>,
+        reward_receiver: mpsc::Receiver<RewardScan>,
         scan: ScanStatus,
         window_title_state: WindowTitleState,
         window_capture_state: WindowCaptureState,
         config: &Config,
         database: Arc<Database>,
         inventory: InventoryState,
+        auto_add: AutoAddState,
     ) -> Self {
         let capture_mode = config.capture_mode.clone();
         let window_title_input = window_title_state.get();
@@ -205,6 +211,13 @@ impl MainApp {
                     .with_hotkey(config.snapit_hotkey.clone()),
             )),
             snapit_overlay_since: None,
+            auto_add_open: Arc::new(AtomicBool::new(false)),
+            auto_add_app: Arc::new(Mutex::new(AutoAddApp::new(
+                auto_add.clone(),
+                inventory.clone(),
+                database.clone(),
+            ))),
+            auto_add,
             database,
             inventory,
             inventory_open: Arc::new(AtomicBool::new(false)),
@@ -278,6 +291,19 @@ impl MainApp {
                     self.ui_state.open_settings();
                     self.settings_open.store(true, Ordering::SeqCst);
                 }
+                let queued = self.auto_add.len();
+                let auto_add_label = if queued > 0 {
+                    format!("Auto add ({queued})")
+                } else {
+                    "Auto add".to_string()
+                };
+                if ui
+                    .add(widgets::quiet_button(&auto_add_label))
+                    .on_hover_text("Add the rewards you picked to the inventory")
+                    .clicked()
+                {
+                    self.auto_add_open.store(true, Ordering::SeqCst);
+                }
                 if ui
                     .add(widgets::quiet_button("Market"))
                     .on_hover_text("Your warframe.market orders")
@@ -315,6 +341,16 @@ impl MainApp {
                     self.overlay_active = false;
                     self.overlay_state.rewards.clear();
                     ui.ctx().request_repaint();
+                }
+                let mut auto_add = self.auto_add.is_enabled();
+                if widgets::toggle(ui, &mut auto_add, "Auto add")
+                    .on_hover_text(
+                        "Queue each relic's rewards to add your pick to the inventory. Applies \
+                         until restart; Settings keeps it.",
+                    )
+                    .changed()
+                {
+                    self.auto_add.set_enabled(auto_add);
                 }
                 ui.separator();
                 self.draw_capture_chip(ui);
@@ -475,6 +511,15 @@ impl MainApp {
         }
         .show(ctx);
         ToolWindow {
+            id: "wfinfo-auto-add",
+            title: "WFinfo-rs Auto Add",
+            size: [560.0, 640.0],
+            open: self.auto_add_open.clone(),
+            app: self.auto_add_app.clone(),
+            draw: AutoAddApp::ui,
+        }
+        .show(ctx);
+        ToolWindow {
             id: "wfinfo-market",
             title: "WFinfo-rs Market",
             size: [820.0, 560.0],
@@ -583,6 +628,10 @@ impl eframe::App for MainApp {
 
         self.sync_ownership();
         self.receive_snapit(ctx);
+        if self.auto_add.take_pending_show() {
+            self.auto_add_open.store(true, Ordering::SeqCst);
+            ctx.request_repaint();
+        }
 
         if let Some(since) = self.snapit_overlay_since {
             if since.elapsed() >= SNAPIT_OVERLAY_TIMEOUT {
@@ -593,7 +642,8 @@ impl eframe::App for MainApp {
             }
         }
 
-        let did_update = if let Ok((mut rewards, _, _)) = self.reward_receiver.try_recv() {
+        let did_update = if let Ok(RewardScan { mut rewards, .. }) = self.reward_receiver.try_recv()
+        {
             refresh_ownership(&mut rewards, &self.database, &self.inventory);
             self.last_capture_state.update(rewards.clone());
             self.overlay_state.set_rewards(rewards);

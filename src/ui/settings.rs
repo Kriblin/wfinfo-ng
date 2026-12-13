@@ -85,6 +85,7 @@ pub struct SettingsState {
     pub capture_mode: CaptureMode,
     pub market_platform: MarketPlatform,
     pub market_crossplay: bool,
+    pub auto_add: bool,
 }
 
 impl SettingsState {
@@ -120,6 +121,7 @@ impl SettingsState {
             capture_mode: config.capture_mode.clone(),
             market_platform: config.market_platform,
             market_crossplay: config.market_crossplay,
+            auto_add: config.auto_add,
         }
     }
 
@@ -139,6 +141,7 @@ impl SettingsState {
             capture_mode: self.capture_mode.clone(),
             market_platform: self.market_platform,
             market_crossplay: self.market_crossplay,
+            auto_add: self.auto_add,
         }
     }
 
@@ -381,6 +384,14 @@ impl SettingsApp {
                     "Save screenshots",
                     "Keep every capture in test-images, to report recognition problems.",
                     |ui| widgets::toggle(ui, &mut state.save_screenshots, "Save to test-images"),
+                );
+                field(
+                    ui,
+                    "Auto add",
+                    "After a mission, list the rewards of each relic you opened so the one you \
+                     picked can be added to your inventory. Opens by itself when the game log is \
+                     set.",
+                    |ui| widgets::toggle(ui, &mut state.auto_add, "Queue relic rewards"),
                 );
             }
             Section::Capture => {
@@ -774,6 +785,7 @@ mod tests {
             capture_mode: CaptureMode::Window,
             market_platform: MarketPlatform::Pc,
             market_crossplay: false,
+            auto_add: true,
         };
 
         let state = SettingsState::from_config(&config);
@@ -790,6 +802,7 @@ mod tests {
         assert_eq!(rebuilt.log_level, config.log_level);
         assert_eq!(rebuilt.log_timestamps, config.log_timestamps);
         assert_eq!(rebuilt.capture_mode, config.capture_mode);
+        assert_eq!(rebuilt.auto_add, config.auto_add);
     }
 
     #[test]
@@ -822,6 +835,7 @@ mod tests {
             capture_mode: CaptureMode::Window,
             market_platform: MarketPlatform::Pc,
             market_crossplay: false,
+            auto_add: false,
         };
         let state = SettingsState::from_config(&config);
         let dir = unique_temp_dir();

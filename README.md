@@ -15,6 +15,7 @@ WFinfo-rs helps you determine the value of relic rewards in real-time by capturi
 - **Multi-Server Support**: Screen capture works on both X11 and Wayland (via `xcap`). Global hotkeys (`global-hotkey`) and the `wfinfo-rs ability-timer` key listener (`rdev`) currently require X11 (or XWayland). Under Wayland the UI runs through XWayland when it is available, because Wayland lets no window stay on top or choose its position; set `WFINFO_RS_BACKEND=wayland` to run it as a native Wayland window instead.
 - **Prime Inventory**: Track owned prime parts and mastered sets in the *Inventory* window. Rewards show how many of a part you own versus how many the set needs and mark parts you still need. Use `+1` in the last capture result to add a reward you picked.
 - **Manual Trigger**: Trigger detection manually with a customizable hotkey (default: `F12`).
+- **Auto add**: Ported from WFinfo's *Auto Add*. When it is on, each relic reward screen of a mission is queued with the reward you picked: the card you clicked, or the best pick if you clicked none. When the mission ends, the *Auto add* window opens. *Save* adds the selected prime part to your inventory, and *Dismiss* drops the row. The window opens by itself only when the game log is set. Turn Auto add on in *Settings › Detection* (`auto_add`), or with the toggle in the main window until restart. Finding the clicked card needs X11 or XWayland.
 - **Snap-it**: Inspired by WFinfo's Snap-it. Open the in-game inventory and press `Shift+F12` to get the value of every prime part on the screen. The *Snap-it* window lists the parts with their stack counts, platinum and ducat values, and compares the counts with your inventory; *Apply to inventory* sets the counts of the checked parts. Labels with the values are also drawn over the item tiles, in a transparent window that stays on top of the game.
 - **UI Theme Support**: Supports various Warframe UI themes (Vitruvian, Stalker, Baruuk, Corpus, etc.).
 
@@ -115,6 +116,7 @@ WFinfo-rs uses a TOML configuration file located at `~/.config/wfinfo-rs/config.
 | `inventory_file_path` | N/A | Optional custom path for the inventory (owned parts, mastered sets) | `~/.local/share/wfinfo-rs/inventory.json` |
 | `log_level` | `--log-level` | Logging level (error, warn, info, debug, trace) | `info` |
 | `log_timestamps` | `-l`, `--log-timestamps` | Enable timestamps in logs | `false` |
+| `auto_add` | N/A | Queue relic rewards to add the picked one to the inventory | `false` |
 
 ### Environment Variables
 - `WFINFO_RS_LOG`: Overrides the logging level (e.g., `WFINFO_RS_LOG=debug`).

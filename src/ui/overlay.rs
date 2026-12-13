@@ -7,6 +7,7 @@ use crate::{
     database::Database,
     inventory::Ownership,
     ui::{
+        auto_add::RewardScreen,
         state::InventoryState,
         theme::{
             self, Tone, palette,
@@ -27,6 +28,17 @@ pub struct Reward {
     pub ducats: usize,
     pub is_best: bool,
     pub set_info: String,
+    /// Position of the reward's card on the reward screen, from the left. Unrecognised cards are
+    /// not rewards, so this can differ from the reward's index.
+    pub slot: usize,
+}
+
+/// The rewards of a scanned reward screen, sent to the UI.
+#[derive(Clone, Debug)]
+pub struct RewardScan {
+    pub rewards: Vec<Reward>,
+    /// Where the screen was captured, to tell which card was clicked.
+    pub screen: RewardScreen,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -322,6 +334,7 @@ mod tests {
             ducats: 15,
             is_best: true,
             set_info: "".to_string(),
+            slot: 0,
         }];
         state.set_rewards(rewards.clone());
         assert_eq!(state.rewards, rewards);
@@ -339,6 +352,7 @@ mod tests {
             ducats: 15,
             is_best: true,
             set_info: "".to_string(),
+            slot: 0,
         }];
         tx.send(rewards.clone()).unwrap();
 
@@ -379,6 +393,7 @@ mod tests {
                 ducats: 15,
                 is_best: false,
                 set_info: String::new(),
+                slot: 0,
             },
             Reward {
                 name: "Forma Blueprint".to_string(),
@@ -388,6 +403,7 @@ mod tests {
                 ducats: 0,
                 is_best: true,
                 set_info: String::new(),
+                slot: 0,
             },
         ];
         refresh_ownership(&mut rewards, &db, &inventory);
@@ -414,6 +430,7 @@ mod tests {
             ducats: 15,
             is_best: true,
             set_info: "".to_string(),
+            slot: 0,
         }];
         state.last_update = Some(Instant::now() - Duration::from_secs(11));
 

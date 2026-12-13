@@ -12,10 +12,13 @@ use std::{
 };
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::ui::state::{SCREEN_TIMEOUT, ScanStatus};
+use crate::ui::{
+    auto_add::{AutoAddState, ClickTracking},
+    state::{SCREEN_TIMEOUT, ScanStatus},
+};
 
 /// Log lines that mean a relic reward screen is shown. One screen writes several of them.
 const OPEN_MARKERS: [&str; 3] = [
@@ -25,6 +28,8 @@ const OPEN_MARKERS: [&str; 3] = [
 ];
 /// Log line written when the reward screen closes.
 const CLOSE_MARKER: &str = "Relic reward screen shut down";
+/// Log lines written when a mission ends, after which WFinfo shows the auto add window.
+const MISSION_END_MARKERS: [&str; 2] = ["MatchingService::EndSession", "Relic timer closed"];
 
 /// What started a capture.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -55,12 +60,13 @@ impl RewardScreenState {
 /// Makes sure one reward screen starts only one capture.
 ///
 /// A screen without a close line counts as closed after [`SCREEN_TIMEOUT`].
-#[derive(Debug, Default)]
 struct RewardScreenTracker {
     open_since: Option<Instant>,
     state: RewardScreenState,
     /// Shows the open screen in the UI.
     status: ScanStatus,
+    /// Learns when the screen closes and the mission ends.
+    auto_add: AutoAddState,
 }
 
 impl RewardScreenTracker {
@@ -70,6 +76,15 @@ impl RewardScreenTracker {
             self.open_since = None;
             self.state.set_open(false);
             self.status.screen_closed();
+            self.auto_add.screen_closed();
+            return false;
+        }
+        if MISSION_END_MARKERS
+            .iter()
+            .any(|marker| line.contains(marker))
+        {
+            debug!("Mission ended: {line}");
+            self.auto_add.mission_ended();
             return false;
         }
         if !OPEN_MARKERS.iter().any(|marker| line.contains(marker)) {
@@ -128,6 +143,7 @@ pub(super) fn log_watcher(
     capture_delay_ms: u64,
     screen_state: RewardScreenState,
     status: ScanStatus,
+    auto_add: AutoAddState,
 ) {
     debug!("Path: {}", path.display());
     let mut position = match File::open(&path).and_then(|mut file| file.seek(SeekFrom::End(0))) {
@@ -165,6 +181,7 @@ pub(super) fn log_watcher(
             open_since: None,
             state: screen_state,
             status: status.clone(),
+            auto_add,
         };
         loop {
             match receiver.recv() {
@@ -212,6 +229,31 @@ pub(super) fn log_watcher(
                     break;
                 }
             }
+        }
+    });
+}
+
+/// Listens for left clicks anywhere on the screen and reports them to auto add, which uses
+/// them to tell which reward was picked. Called once, when auto add is first enabled: the
+/// listener cannot be stopped, and it ignores clicks while auto add is off.
+///
+/// rdev needs an X server (XWayland is enough, as the game runs there). If it cannot listen,
+/// auto add selects the best pick instead.
+pub(super) fn click_watcher(auto_add: AutoAddState) {
+    thread::spawn(move || {
+        let mut position = (0.0, 0.0);
+        auto_add.set_click_tracking(ClickTracking::Active);
+        let listener = auto_add.clone();
+        let result = rdev::listen(move |event| match event.event_type {
+            rdev::EventType::MouseMove { x, y } => position = (x, y),
+            rdev::EventType::ButtonPress(rdev::Button::Left) => {
+                listener.click(position.0, position.1, Instant::now());
+            }
+            _ => {}
+        });
+        if let Err(err) = result {
+            warn!("Cannot listen for clicks, auto add selects the best pick: {err:?}");
+            auto_add.set_click_tracking(ClickTracking::Unavailable(format!("{err:?}")));
         }
     });
 }
@@ -280,6 +322,17 @@ mod tests {
     const SHUT_DOWN: &str =
         "796.587 Script [Info]: ProjectionRewardChoice.lua: Relic reward screen shut down";
 
+    impl Default for RewardScreenTracker {
+        fn default() -> Self {
+            Self {
+                open_since: None,
+                state: RewardScreenState::default(),
+                status: ScanStatus::default(),
+                auto_add: AutoAddState::new(true, |_| {}),
+            }
+        }
+    }
+
     fn triggers(tracker: &mut RewardScreenTracker, lines: &[&str], now: Instant) -> usize {
         lines
             .iter()
@@ -335,6 +388,48 @@ mod tests {
         assert!(tracker.on_line(CREATED, start));
         assert!(!tracker.on_line(GOT_REWARDS, start + Duration::from_secs(15)));
         assert!(tracker.on_line(GOT_REWARDS, start + Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn mission_end_is_passed_to_auto_add() {
+        use crate::{
+            capture::source::CaptureOrigin,
+            ui::{auto_add::RewardScreen, overlay::Reward},
+        };
+
+        let mut tracker = RewardScreenTracker::default();
+        let auto_add = tracker.auto_add.clone();
+        let now = Instant::now();
+        let reward = Reward {
+            name: "Afuris Prime Barrel".to_string(),
+            item_name: "Afuris Prime Barrel".to_string(),
+            ownership: None,
+            platinum: 0.0,
+            ducats: 0,
+            is_best: true,
+            set_info: String::new(),
+            slot: 0,
+        };
+        let screen = RewardScreen {
+            origin: CaptureOrigin::default(),
+            width: 1920,
+            height: 1080,
+            slot_count: 4,
+        };
+
+        tracker.on_line(CREATED, now);
+        auto_add.record(vec![reward], screen, now);
+        tracker.on_line(SHUT_DOWN, now);
+        // The screen closed: a click on the first card no longer counts.
+        auto_add.click(597.0, 300.0, now);
+        assert_eq!(
+            auto_add.entries()[0].selection,
+            crate::ui::auto_add::Selection::Pick
+        );
+
+        assert!(!auto_add.take_pending_show());
+        assert!(!tracker.on_line("1015.200 Net [Info]: MatchingService::EndSession", now));
+        assert!(auto_add.take_pending_show());
     }
 
     #[test]

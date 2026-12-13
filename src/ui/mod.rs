@@ -1,3 +1,4 @@
+pub mod auto_add;
 pub mod inventory;
 pub mod main_window;
 pub mod market;

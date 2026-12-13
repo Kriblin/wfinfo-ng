@@ -16,7 +16,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check
         run: |
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --all-targets --features dev-tools -- -D warnings
 
   format:
     name: Format

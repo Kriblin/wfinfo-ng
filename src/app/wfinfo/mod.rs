@@ -10,7 +10,7 @@ mod detection;
 mod triggers;
 
 use detection::run_detection;
-use triggers::{CaptureTrigger, RewardScreenState, hotkey_watcher, log_watcher};
+use triggers::{CaptureTrigger, RewardScreenState, click_watcher, hotkey_watcher, log_watcher};
 
 /// Extra captures when an automatic capture finds no rewards while the screen is still open.
 const MAX_RETRIES: u32 = 3;
@@ -35,7 +35,7 @@ fn should_retry(
 use crate::{
     capture::{
         labels::{save_screenshot_and_label, save_snapit_screenshot},
-        source::{capture_image, capture_image_with_origin, find_window_by_title},
+        source::{capture_image_with_origin, find_window_by_title},
     },
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
@@ -43,8 +43,9 @@ use crate::{
     ocr::{init_ocr, normalize_string, reward_image_to_reward_names, shutdown_ocr},
     snapit::snap,
     ui::{
+        auto_add::{AutoAddState, RewardScreen},
         main_window::MainApp,
-        overlay::Reward,
+        overlay::RewardScan,
         snapit::SnapCapture,
         state::{
             InventoryState, ScanKind, ScanOutcome, ScanStatus, WindowCaptureState, WindowTitleState,
@@ -154,10 +155,10 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     }
 
     let (event_sender, event_receiver) = mpsc::channel();
-    let (reward_sender, reward_receiver) =
-        mpsc::channel::<(Vec<Reward>, crate::theme::Theme, Vec<String>)>();
+    let (reward_sender, reward_receiver) = mpsc::channel::<RewardScan>();
     let scan_status = ScanStatus::new();
     let screen_state = RewardScreenState::default();
+    let auto_add = AutoAddState::new(config.auto_add, click_watcher);
 
     if let Some(log_path) = &config.game_log_file_path {
         log_watcher(
@@ -166,6 +167,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             config.capture_delay_ms,
             screen_state.clone(),
             scan_status.clone(),
+            auto_add.clone(),
         );
     } else {
         warn!("No game log file path specified, automatic detection disabled");
@@ -210,6 +212,8 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Box::new(move |cc| {
             crate::ui::theme::install(&cc.egui_ctx);
             scan_status.attach(cc.egui_ctx.clone());
+            auto_add.attach(cc.egui_ctx.clone());
+            let auto_add_thread = auto_add.clone();
             let scan_status_thread = scan_status.clone();
             let window_title_thread = window_title_state.clone();
             let window_capture_thread = window_capture_state.clone();
@@ -246,6 +250,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
                                 &db_thread,
                                 &screen_state,
                                 &reward_sender,
+                                &auto_add_thread,
                             )
                         }
                     }))
@@ -272,6 +277,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
                     &config_clone,
                     db,
                     inventory,
+                    auto_add,
                 )
                 .with_snapit_receiver(snapit_receiver),
             ))
@@ -305,7 +311,8 @@ fn run_reward_scan(
     window_capture: &WindowCaptureState,
     database: &Database,
     screen_state: &RewardScreenState,
-    reward_sender: &mpsc::Sender<(Vec<Reward>, crate::theme::Theme, Vec<String>)>,
+    reward_sender: &mpsc::Sender<RewardScan>,
+    auto_add: &AutoAddState,
 ) -> ScanOutcome {
     let outcome;
 
@@ -313,15 +320,16 @@ fn run_reward_scan(
     loop {
         info!("Capturing from trigger: {:?} kind: {:?}", trigger, kind);
         let current_title = window_title.get();
-        let image = match capture_image(&config.capture_mode, &current_title, window_capture) {
-            Ok(image) => image,
-            Err(err) => {
-                // Not finding the window will not fix itself within a retry.
-                error!("{err}");
-                outcome = ScanOutcome::Failed(err.to_string());
-                break;
-            }
-        };
+        let (image, origin) =
+            match capture_image_with_origin(&config.capture_mode, &current_title, window_capture) {
+                Ok(capture) => capture,
+                Err(err) => {
+                    // Not finding the window will not fix itself within a retry.
+                    error!("{err}");
+                    outcome = ScanOutcome::Failed(err.to_string());
+                    break;
+                }
+            };
 
         let result = run_detection(image.clone(), database);
         let rewards_found = matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
@@ -347,7 +355,15 @@ fn run_reward_scan(
                 {
                     error!("Failed to save screenshot: {}", e);
                 }
-                if let Err(e) = reward_sender.send((rewards, theme, raw_text)) {
+                let screen = RewardScreen {
+                    origin,
+                    width: image.width(),
+                    height: image.height(),
+                    // One OCR text per card, recognised or not.
+                    slot_count: raw_text.len(),
+                };
+                auto_add.record(rewards.clone(), screen, Instant::now());
+                if let Err(e) = reward_sender.send(RewardScan { rewards, screen }) {
                     error!("Failed to send rewards to UI: {}", e);
                 }
             }
