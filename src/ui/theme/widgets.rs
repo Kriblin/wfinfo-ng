@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use super::{body, display, mono, palette::*};
+use crate::ui::state::{ScanStage, StatusView};
 
 /// Size of the cut corners of cards and pills.
 pub const CHAMFER: f32 = 7.0;
@@ -77,9 +78,11 @@ pub fn chamfer_card<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<R> {
     let background = ui.painter().add(Shape::Noop);
-    let inner = egui::Frame::NONE
-        .inner_margin(style.margin)
-        .show(ui, add_contents);
+    // Cards stack their contents, even inside a horizontal row of cards.
+    let inner = egui::Frame::NONE.inner_margin(style.margin).show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+            .inner
+    });
     let rect = inner.response.rect;
     ui.painter()
         .set(background, chamfer_shape(rect, style.fill, style.stroke));
@@ -192,11 +195,27 @@ pub fn keycap(ui: &mut Ui, key: &str) -> Response {
     response
 }
 
+/// A hotkey as written in the config, with its modifiers capitalised: `shift+F12` → `Shift+F12`.
+pub fn hotkey_label(hotkey: &str) -> String {
+    hotkey
+        .split('+')
+        .map(|key| {
+            let key = key.trim();
+            let mut chars = key.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 /// A keycap followed by what the key does.
 pub fn hotkey_hint(ui: &mut Ui, key: &str, action: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        keycap(ui, key);
+        keycap(ui, &hotkey_label(key));
         ui.label(RichText::new(action).color(MUTED));
     });
 }
@@ -424,6 +443,102 @@ pub fn parts_bar(ui: &mut Ui, complete: &[bool], width: f32, color: Color32) -> 
     response
 }
 
+/// The glyph of a status: a spinner while scanning, otherwise its symbol.
+fn status_glyph(ui: &mut Ui, view: &StatusView, size: f32) {
+    let color = text_color(view.tone);
+    if view.stage == ScanStage::Scanning {
+        ui.add(egui::Spinner::new().size(size).color(color));
+    } else {
+        ui.label(RichText::new(view.glyph).font(body(size)).color(color));
+    }
+}
+
+/// A status label in the display face, colored by tone.
+fn status_label(view: &StatusView, size: f32) -> RichText {
+    RichText::new(&view.label)
+        .font(display(size))
+        .color(text_color(view.tone))
+        .extra_letter_spacing(1.2)
+}
+
+/// A thin bar at the bottom of `rect` showing how much selection time is left.
+fn countdown_line(ui: &Ui, rect: Rect, remaining: f32, color: Color32) {
+    let y = rect.bottom() - 2.0;
+    let left = rect.left() + CHAMFER;
+    let right = rect.right() - CHAMFER;
+    let painter = ui.painter();
+    painter.hline(left..=right, y, Stroke::new(2.0, HAIRLINE));
+    let end = egui::lerp(left..=right, remaining.clamp(0.0, 1.0));
+    painter.hline(left..=end, y, Stroke::new(2.0, color));
+}
+
+/// The compact status shown over the game: glyph, label, detail and the selection countdown.
+pub fn status_pill(ui: &mut Ui, view: &StatusView) {
+    let color = text_color(view.tone);
+    let style = CardStyle {
+        fill: OVERLAY_FILL,
+        stroke: Stroke::new(1.0, color.gamma_multiply(0.8)),
+        accent: None,
+        margin: 7.0,
+    };
+    let inner = chamfer_card(ui, style, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            status_glyph(ui, view, 13.0);
+            ui.label(status_label(view, 13.0));
+            ui.add(
+                egui::Label::new(RichText::new(&view.detail).font(body(12.0)).color(MUTED))
+                    .truncate(),
+            );
+        });
+    });
+    if let Some(remaining) = view.countdown {
+        countdown_line(ui, inner.response.rect, remaining, color);
+    }
+}
+
+/// The detection pipeline for the main window: each step lights up as detection reaches it.
+pub fn status_pipeline(ui: &mut Ui, view: &StatusView) {
+    const STEPS: [(ScanStage, &str); 4] = [
+        (ScanStage::Waiting, "WATCH"),
+        (ScanStage::Screen, "SCREEN"),
+        (ScanStage::Scanning, "SCAN"),
+        (ScanStage::Result, "RESULT"),
+    ];
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (index, (stage, name)) in STEPS.iter().enumerate() {
+            if index > 0 {
+                ui.label(RichText::new("›").color(HAIRLINE_STRONG));
+            }
+            let active = *stage == view.stage;
+            let color = if active {
+                text_color(view.tone)
+            } else if *stage < view.stage {
+                MUTED
+            } else {
+                HAIRLINE_STRONG
+            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(name.to_string(), display(11.0), color);
+            let padding = Vec2::new(6.0, 2.0);
+            let (rect, _) = ui.allocate_exact_size(galley.size() + 2.0 * padding, Sense::hover());
+            if active {
+                ui.painter()
+                    .rect_filled(rect, 2, color.gamma_multiply(0.14));
+            }
+            ui.painter().galley(rect.min + padding, galley, color);
+        }
+        ui.add_space(8.0);
+        status_glyph(ui, view, 12.0);
+        ui.label(status_label(view, 12.0));
+        ui.add(egui::Label::new(RichText::new(&view.detail).color(MUTED)).truncate())
+            .on_hover_text(&view.detail);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +559,13 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 6.0));
         let points = chamfer_points(rect, 7.0);
         assert_eq!(points[0], Pos2::new(3.0, 0.0));
+    }
+
+    #[test]
+    fn hotkey_label_capitalises_modifiers() {
+        assert_eq!(hotkey_label("shift+F12"), "Shift+F12");
+        assert_eq!(hotkey_label("ctrl + alt+f9"), "Ctrl+Alt+F9");
+        assert_eq!(hotkey_label("F12"), "F12");
     }
 
     #[test]

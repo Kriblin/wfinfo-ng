@@ -6,7 +6,13 @@ use std::time::{Duration, Instant};
 use crate::{
     database::Database,
     inventory::Ownership,
-    ui::{state::InventoryState, theme::palette},
+    ui::{
+        state::InventoryState,
+        theme::{
+            self, Tone, palette,
+            widgets::{self, CardStyle},
+        },
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,47 +85,57 @@ pub fn refresh_ownership(rewards: &mut [Reward], database: &Database, inventory:
     });
 }
 
+/// Width of one reward card, in points.
+pub const REWARD_CARD_WIDTH: f32 = 200.0;
+
+/// The reward cards drawn over the game.
 pub fn draw_overlay(ui: &mut egui::Ui, state: &OverlayState) {
-    if !state.rewards.is_empty() {
-        ui.heading(egui::RichText::new("Rewards").color(egui::Color32::WHITE));
-        draw_reward_list_with_style(ui, &state.rewards, RewardListStyle::Overlay, None);
+    if state.rewards.is_empty() {
+        return;
     }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (index, reward) in state.rewards.iter().enumerate() {
+            ui.push_id(index, |ui| {
+                reward_card(ui, reward, RewardListStyle::Overlay, None)
+            });
+        }
+    });
 }
 
-/// Draw rewards using the surrounding UI's normal text colors.
+/// Size of the overlay window for `count` reward cards.
+pub fn overlay_size(count: usize) -> egui::Vec2 {
+    egui::vec2(
+        count.max(1) as f32 * (REWARD_CARD_WIDTH + 8.0) + 16.0,
+        240.0,
+    )
+}
+
+/// Draw rewards as cards in the main window, as many per row as fit.
 ///
 /// With an `inventory`, rewards that belong to a prime set get buttons to change the owned count.
 pub fn draw_reward_list(ui: &mut egui::Ui, rewards: &[Reward], inventory: Option<&InventoryState>) {
-    draw_reward_list_with_style(ui, rewards, RewardListStyle::MainWindow, inventory);
-}
-
-#[derive(Clone, Copy)]
-enum RewardListStyle {
-    Overlay,
-    MainWindow,
-}
-
-fn draw_reward_list_with_style(
-    ui: &mut egui::Ui,
-    rewards: &[Reward],
-    style: RewardListStyle,
-    inventory: Option<&InventoryState>,
-) {
-    for (chunk_index, chunk) in rewards.chunks(4).enumerate() {
-        ui.columns(4, |columns| {
-            for (i, reward) in chunk.iter().enumerate() {
-                columns[i].push_id(chunk_index * 4 + i, |ui| {
-                    ui.vertical(|ui| {
-                        draw_reward(ui, reward, style);
-                        draw_ownership(ui, reward, style);
-                        if let Some(inventory) = inventory {
-                            draw_inventory_buttons(ui, reward, inventory);
-                        }
-                    });
+    let spacing = 8.0;
+    let columns = ((ui.available_width() + spacing) / (REWARD_CARD_WIDTH + spacing))
+        .floor()
+        .clamp(1.0, 4.0) as usize;
+    for (row_index, row) in rewards.chunks(columns).enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing;
+            for (index, reward) in row.iter().enumerate() {
+                ui.push_id(row_index * columns + index, |ui| {
+                    reward_card(ui, reward, RewardListStyle::MainWindow, inventory)
                 });
             }
         });
+        ui.add_space(spacing);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RewardListStyle {
+    Overlay,
+    MainWindow,
 }
 
 pub(crate) fn ownership_text(ownership: &Ownership) -> String {
@@ -132,27 +148,85 @@ pub(crate) fn ownership_text(ownership: &Ownership) -> String {
     text
 }
 
-fn draw_ownership(ui: &mut egui::Ui, reward: &Reward, style: RewardListStyle) {
-    let Some(ownership) = &reward.ownership else {
-        return;
+/// One reward: value first, then the name, then what the inventory says about it.
+fn reward_card(
+    ui: &mut egui::Ui,
+    reward: &Reward,
+    style: RewardListStyle,
+    inventory: Option<&InventoryState>,
+) {
+    let mut card = if reward.is_best {
+        CardStyle::highlighted(palette::GOLD)
+    } else {
+        CardStyle::default()
     };
-    let text = ownership_text(ownership);
-    match style {
-        RewardListStyle::Overlay => {
-            let color = if ownership.is_needed() {
-                palette::CYAN
-            } else {
-                egui::Color32::LIGHT_GRAY
-            };
-            ui.label(egui::RichText::new(text).color(color).strong());
-        }
-        RewardListStyle::MainWindow if ownership.is_needed() => {
-            ui.strong(text);
-        }
-        RewardListStyle::MainWindow => {
-            ui.weak(text);
-        }
+    if style == RewardListStyle::Overlay {
+        card = card.fill(palette::OVERLAY_FILL);
     }
+    let inner_width = REWARD_CARD_WIDTH - 2.0 * card.margin;
+
+    widgets::chamfer_card(ui, card, |ui| {
+        ui.set_width(inner_width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+
+        ui.horizontal(|ui| {
+            let color = if reward.is_best {
+                palette::GOLD
+            } else {
+                palette::TEXT
+            };
+            widgets::platinum(ui, reward.platinum, 26.0, color);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::ducats(ui, reward.ducats, 14.0, palette::TEXT);
+            });
+        });
+
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&reward.name)
+                    .font(theme::body(14.0))
+                    .color(palette::TEXT),
+            )
+            .wrap(),
+        );
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if reward.is_best {
+                widgets::tag(ui, "Pick", Tone::Value);
+            }
+            if let Some(ownership) = &reward.ownership {
+                if ownership.set_mastered {
+                    widgets::tag(ui, "Mastered", Tone::Neutral);
+                } else if ownership.is_needed() {
+                    widgets::tag(ui, "Needed", Tone::Needed);
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "owned {}/{}",
+                        ownership.owned, ownership.required
+                    ))
+                    .font(theme::mono(12.0))
+                    .color(palette::MUTED),
+                );
+            }
+        });
+
+        if !reward.set_info.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&reward.set_info)
+                        .font(theme::body(12.0))
+                        .color(palette::MUTED),
+                )
+                .truncate(),
+            );
+        }
+
+        if let Some(inventory) = inventory {
+            draw_inventory_buttons(ui, reward, inventory);
+        }
+    });
 }
 
 fn draw_inventory_buttons(ui: &mut egui::Ui, reward: &Reward, inventory: &InventoryState) {
@@ -160,62 +234,27 @@ fn draw_inventory_buttons(ui: &mut egui::Ui, reward: &Reward, inventory: &Invent
         return;
     };
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         if ui
-            .small_button("+1")
-            .on_hover_text("Add one to the inventory")
-            .clicked()
-        {
-            inventory.update(|inventory| inventory.adjust(&reward.item_name, 1));
-        }
-        if ui
-            .add_enabled(ownership.owned > 0, egui::Button::new("−1").small())
+            .add_enabled(ownership.owned > 0, egui::Button::new("−").small())
             .on_hover_text("Remove one from the inventory")
             .clicked()
         {
             inventory.update(|inventory| inventory.adjust(&reward.item_name, -1));
         }
+        if ui
+            .add(egui::Button::new("+").small())
+            .on_hover_text("Add one to the inventory")
+            .clicked()
+        {
+            inventory.update(|inventory| inventory.adjust(&reward.item_name, 1));
+        }
+        ui.label(
+            egui::RichText::new("inventory")
+                .font(theme::body(12.0))
+                .color(palette::MUTED),
+        );
     });
-}
-
-fn draw_reward(ui: &mut egui::Ui, reward: &Reward, style: RewardListStyle) {
-    let value = format!("{}p, {}d", reward.platinum, reward.ducats);
-
-    match (style, reward.is_best) {
-        (RewardListStyle::Overlay, true) => {
-            ui.label(
-                egui::RichText::new(&reward.name)
-                    .color(egui::Color32::GREEN)
-                    .strong(),
-            );
-            ui.label(
-                egui::RichText::new(value)
-                    .color(egui::Color32::GREEN)
-                    .strong(),
-            );
-            ui.label(
-                egui::RichText::new("BEST")
-                    .color(egui::Color32::GOLD)
-                    .strong(),
-            );
-            ui.label(egui::RichText::new(&reward.set_info).color(egui::Color32::LIGHT_GRAY));
-        }
-        (RewardListStyle::Overlay, false) => {
-            ui.label(egui::RichText::new(&reward.name).color(egui::Color32::LIGHT_GRAY));
-            ui.label(egui::RichText::new(value).color(egui::Color32::LIGHT_GRAY));
-            ui.label(egui::RichText::new(&reward.set_info).color(egui::Color32::LIGHT_GRAY));
-        }
-        (RewardListStyle::MainWindow, true) => {
-            ui.strong(&reward.name);
-            ui.strong(value);
-            ui.strong("BEST");
-            ui.weak(&reward.set_info);
-        }
-        (RewardListStyle::MainWindow, false) => {
-            ui.label(&reward.name);
-            ui.label(value);
-            ui.weak(&reward.set_info);
-        }
-    }
 }
 
 pub struct OverlayApp {

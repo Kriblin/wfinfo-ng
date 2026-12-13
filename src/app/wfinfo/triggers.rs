@@ -15,6 +15,8 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use log::{debug, error, info};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::ui::state::{SCREEN_TIMEOUT, ScanStatus};
+
 /// Log lines that mean a relic reward screen is shown. One screen writes several of them.
 const OPEN_MARKERS: [&str; 3] = [
     "Created /Lotus/Interface/ProjectionRewardChoice.swf",
@@ -23,8 +25,6 @@ const OPEN_MARKERS: [&str; 3] = [
 ];
 /// Log line written when the reward screen closes.
 const CLOSE_MARKER: &str = "Relic reward screen shut down";
-/// Fallback for a missing close line. The selection countdown itself is 15 s.
-const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What started a capture.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -53,10 +53,14 @@ impl RewardScreenState {
 }
 
 /// Makes sure one reward screen starts only one capture.
+///
+/// A screen without a close line counts as closed after [`SCREEN_TIMEOUT`].
 #[derive(Debug, Default)]
 struct RewardScreenTracker {
     open_since: Option<Instant>,
     state: RewardScreenState,
+    /// Shows the open screen in the UI.
+    status: ScanStatus,
 }
 
 impl RewardScreenTracker {
@@ -65,6 +69,7 @@ impl RewardScreenTracker {
         if line.contains(CLOSE_MARKER) {
             self.open_since = None;
             self.state.set_open(false);
+            self.status.screen_closed();
             return false;
         }
         if !OPEN_MARKERS.iter().any(|marker| line.contains(marker)) {
@@ -80,6 +85,7 @@ impl RewardScreenTracker {
         }
         self.open_since = Some(now);
         self.state.set_open(true);
+        self.status.screen_opened(now);
         true
     }
 }
@@ -121,6 +127,7 @@ pub(super) fn log_watcher(
     event_sender: mpsc::Sender<CaptureTrigger>,
     capture_delay_ms: u64,
     screen_state: RewardScreenState,
+    status: ScanStatus,
 ) {
     debug!("Path: {}", path.display());
     let mut position = match File::open(&path).and_then(|mut file| file.seek(SeekFrom::End(0))) {
@@ -149,10 +156,12 @@ pub(super) fn log_watcher(
             error!("Failed to watch file {}: {}", path.display(), err);
             return;
         }
+        status.set_log_watched(true);
 
         let mut tracker = RewardScreenTracker {
             open_since: None,
             state: screen_state,
+            status,
         };
         loop {
             match receiver.recv() {
@@ -258,6 +267,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::ui::state::ScanStage;
 
     const CREATED: &str = "781.183 Sys [Info]: Created /Lotus/Interface/ProjectionRewardChoice.swf";
     const GOT_REWARDS: &str = "781.586 Script [Info]: ProjectionRewardChoice.lua: Got rewards";
@@ -299,14 +309,18 @@ mod tests {
     fn shared_state_follows_the_screen() {
         let mut tracker = RewardScreenTracker::default();
         let state = tracker.state.clone();
+        let status = tracker.status.clone();
         let now = Instant::now();
         assert!(!state.is_open());
+        assert_eq!(status.view(now).stage, ScanStage::Waiting);
 
         tracker.on_line(CREATED, now);
         assert!(state.is_open());
+        assert_eq!(status.view(now).stage, ScanStage::Screen);
 
         tracker.on_line(SHUT_DOWN, now);
         assert!(!state.is_open());
+        assert_eq!(status.view(now).stage, ScanStage::Waiting);
     }
 
     #[test]
