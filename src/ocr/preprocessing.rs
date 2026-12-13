@@ -119,6 +119,35 @@ pub fn filter_and_separate_parts_from_part_box(
         .collect()
 }
 
+/// The reward card at `(x, y)` of a reward screen capture of `width` by `height` pixels, as an
+/// index from the left, when the screen shows `slot_count` cards (3 or 4).
+///
+/// Like WFinfo's `GetSelectedReward`: the cards fill a band of [`PIXEL_REWARD_WIDTH`] centred
+/// horizontally, from [`PIXEL_REWARD_YDISPLAY`] above the middle of the screen down to the reward
+/// names. Each card is a quarter of the band; three cards are centred, half a card in.
+pub fn reward_slot_at(width: u32, height: u32, slot_count: usize, x: f32, y: f32) -> Option<usize> {
+    if !(1..=4).contains(&slot_count) {
+        return None;
+    }
+    let scaling = get_screen_scaling(width, height);
+    let middle = height as f32 / 2.0;
+    let top = middle - PIXEL_REWARD_YDISPLAY * scaling;
+    let bottom = middle - (PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT) * scaling * 0.5;
+    if y < top || y > bottom {
+        return None;
+    }
+
+    let band_width = PIXEL_REWARD_WIDTH * scaling;
+    let card_width = band_width / 4.0;
+    let left = width as f32 / 2.0 - card_width * slot_count as f32 / 2.0;
+    let offset = x - left;
+    if offset < 0.0 {
+        return None;
+    }
+    let slot = (offset / card_width) as usize;
+    (slot < slot_count).then_some(slot)
+}
+
 fn get_screen_scaling(width: u32, height: u32) -> f32 {
     if width as f32 * BASE_HEIGHT > height as f32 * BASE_WIDTH {
         height as f32 / BASE_HEIGHT
@@ -218,4 +247,53 @@ fn find_best_scaling(
     }
 
     best_scale as f32 / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_cards_at_1080p() {
+        // Cards are 242 px wide from x = 476; the band spans y = 224..=499.5.
+        let slot = |x, y| reward_slot_at(1920, 1080, 4, x, y);
+        assert_eq!(slot(480.0, 300.0), Some(0));
+        assert_eq!(slot(710.0, 300.0), Some(0));
+        assert_eq!(slot(720.0, 480.0), Some(1));
+        assert_eq!(slot(1200.0, 300.0), Some(2));
+        assert_eq!(slot(1440.0, 300.0), Some(3));
+        // Beside the cards, above them and below the names.
+        assert_eq!(slot(470.0, 300.0), None);
+        assert_eq!(slot(1450.0, 300.0), None);
+        assert_eq!(slot(960.0, 200.0), None);
+        assert_eq!(slot(960.0, 520.0), None);
+    }
+
+    #[test]
+    fn three_cards_are_centred() {
+        // Three cards of 242 px start at x = 597.
+        let slot = |x| reward_slot_at(1920, 1080, 3, x, 300.0);
+        assert_eq!(slot(590.0), None);
+        assert_eq!(slot(600.0), Some(0));
+        assert_eq!(slot(960.0), Some(1));
+        assert_eq!(slot(1320.0), Some(2));
+        assert_eq!(slot(1330.0), None);
+    }
+
+    #[test]
+    fn scales_with_the_resolution() {
+        // 2560x1440 is 1080p scaled by 4/3.
+        assert_eq!(reward_slot_at(2560, 1440, 4, 640.0, 400.0), Some(0));
+        assert_eq!(reward_slot_at(2560, 1440, 4, 1300.0, 400.0), Some(2));
+        assert_eq!(reward_slot_at(2560, 1440, 4, 620.0, 400.0), None);
+        // Ultrawide: scaled by the height, centred.
+        assert_eq!(reward_slot_at(3440, 1440, 4, 1720.0 - 10.0, 400.0), Some(1));
+        assert_eq!(reward_slot_at(3440, 1440, 4, 1720.0 + 10.0, 400.0), Some(2));
+    }
+
+    #[test]
+    fn no_slot_without_cards() {
+        assert_eq!(reward_slot_at(1920, 1080, 0, 960.0, 300.0), None);
+        assert_eq!(reward_slot_at(1920, 1080, 5, 960.0, 300.0), None);
+    }
 }

@@ -98,6 +98,11 @@ pub struct Config {
     /// Whether warframe.market prices include crossplay orders from other platforms
     #[serde(default)]
     pub market_crossplay: bool,
+
+    /// Whether the rewards of each relic are queued so the picked one can be added to the
+    /// inventory (WFinfo's "Auto Add")
+    #[serde(default)]
+    pub auto_add: bool,
 }
 
 /// A warframe.market platform. Serialized as the value of the API's `Platform` header.
@@ -169,6 +174,7 @@ impl Default for Config {
             capture_mode: CaptureMode::Window,
             market_platform: MarketPlatform::Pc,
             market_crossplay: false,
+            auto_add: false,
         }
     }
 }
@@ -353,6 +359,25 @@ mod tests {
             .join("\n");
         let config: Config = toml::from_str(&old).expect("old config should load");
         assert_eq!(config.snapit_hotkey, "shift+F12");
+    }
+
+    #[test]
+    fn auto_add_defaults_to_off_and_round_trips() {
+        let old = toml::to_string(&without_log_file())
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("auto_add"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: Config = toml::from_str(&old).expect("old config should load");
+        assert!(!config.auto_add);
+
+        let config = Config {
+            auto_add: true,
+            ..without_log_file()
+        };
+        let loaded: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert!(loaded.auto_add);
     }
 
     #[test]

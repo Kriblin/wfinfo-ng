@@ -56,6 +56,7 @@ pub(super) fn run_detection(
                 ducats: item.ducats,
                 is_best: Some(index) == best,
                 set_info,
+                slot: index,
             });
         } else {
             warn!("Unknown item\n\tUnknown");

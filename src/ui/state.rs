@@ -550,6 +550,7 @@ mod tests {
             ducats: 15,
             is_best: false,
             set_info: String::new(),
+            slot: 0,
         }
     }
 
