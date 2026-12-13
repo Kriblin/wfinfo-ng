@@ -2,8 +2,8 @@
 name = "wfinfo-rs"
 version = "0.6.0"
 edition = "2024"
-# Let chains (`if let ... && let ...`) need 1.88.
-rust-version = "1.88"
+# The oldest Rust the locked dependencies build with (xberg-tesseract 1.5 needs 1.99).
+rust-version = "1.99"
 default-run = "wfinfo-rs"
 description = "Linux-compatible Warframe relic reward value overlay (WFinfo port)"
 license = "GPL-3.0-only"
