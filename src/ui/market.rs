@@ -2,9 +2,15 @@ use std::collections::HashMap;
 
 use eframe::egui;
 
-use crate::market::{
-    MarketCommand, MarketHandle, Order, OrderPatch, OrderType, SignInStatus, market_url,
-    service::StatusMessage,
+use crate::{
+    market::{
+        MarketCommand, MarketHandle, Order, OrderPatch, OrderType, SignInStatus, market_url,
+        service::StatusMessage,
+    },
+    ui::theme::{
+        self, Tone, palette,
+        widgets::{self, CardStyle},
+    },
 };
 
 const MAX_PLATINUM: u32 = 900_000;
@@ -89,29 +95,63 @@ impl MarketApp {
                 .collect(),
         });
 
-        ui.heading("warframe.market");
-        match &view.status {
-            SignInStatus::SignedOut => draw_sign_in_unavailable(ui),
-            SignInStatus::SignedIn { ingame_name } => {
-                self.draw_account(ui, &ctx, ingame_name.as_deref(), view.busy);
-                ui.separator();
-                self.draw_orders(ui, &ctx, &view.orders);
-            }
-        }
+        egui::Panel::top("market-header")
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("MARKET")
+                            .font(theme::display(20.0))
+                            .extra_letter_spacing(1.5),
+                    );
+                    ui.label(egui::RichText::new("warframe.market").color(palette::MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let SignInStatus::SignedIn { ingame_name } = &view.status {
+                            self.draw_account(ui, &ctx, ingame_name.as_deref(), view.busy);
+                        } else {
+                            widgets::tag(ui, "Signed out", Tone::Neutral);
+                        }
+                    });
+                });
+            });
 
-        ui.separator();
-        ui.horizontal(|ui| {
-            if view.busy {
-                ui.spinner();
-            }
-            if let Some(message) = &view.message {
-                if message.is_error {
-                    ui.colored_label(ui.visuals().error_fg_color, &message.text);
-                } else {
-                    ui.label(&message.text);
-                }
-            }
-        });
+        egui::Panel::bottom("market-footer")
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(16, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if view.busy {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Working").color(palette::AMBER));
+                    }
+                    match &view.message {
+                        Some(message) if message.is_error => {
+                            ui.label(egui::RichText::new(&message.text).color(palette::RED));
+                        }
+                        Some(message) => {
+                            ui.label(egui::RichText::new(&message.text).color(palette::MUTED));
+                        }
+                        None if !view.busy => {
+                            ui.label(egui::RichText::new("Ready").color(palette::MUTED));
+                        }
+                        None => {}
+                    }
+                });
+            });
+
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.inner_margin(16))
+            .show(ui, |ui| match &view.status {
+                SignInStatus::SignedOut => draw_sign_in_unavailable(ui),
+                SignInStatus::SignedIn { .. } => self.draw_orders(ui, &ctx, &view.orders),
+            });
 
         self.draw_delete_confirmation(&ctx);
     }
@@ -123,37 +163,56 @@ impl MarketApp {
         ingame_name: Option<&str>,
         busy: bool,
     ) {
-        ui.horizontal(|ui| {
-            match ingame_name {
-                Some(name) => ui.label(format!("Signed in as {name}")),
-                None => ui.label("Signed in"),
-            };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Sign out"))
-                    .clicked()
-                {
-                    self.edits.clear();
-                    self.market.send(ctx, MarketCommand::SignOut);
-                }
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Refresh"))
-                    .clicked()
-                {
-                    self.market.send(ctx, MarketCommand::RefreshOrders);
-                }
-            });
-        });
+        if ui
+            .add_enabled(!busy, widgets::quiet_button("Sign out"))
+            .clicked()
+        {
+            self.edits.clear();
+            self.market.send(ctx, MarketCommand::SignOut);
+        }
+        if ui
+            .add_enabled(!busy, widgets::quiet_button("Refresh"))
+            .on_hover_text("Load your orders again")
+            .clicked()
+        {
+            self.market.send(ctx, MarketCommand::RefreshOrders);
+        }
+        ui.separator();
+        ui.label(
+            egui::RichText::new(ingame_name.unwrap_or("signed in"))
+                .font(theme::mono(13.0))
+                .color(palette::TEXT),
+        );
+        widgets::tag(ui, "Signed in", Tone::Success);
     }
 
     fn draw_orders(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, orders: &[(Order, String)]) {
+        let count = |order_type: Option<OrderType>| {
+            orders
+                .iter()
+                .filter(|(order, _)| order_type.is_none_or(|t| order.order_type == t))
+                .count()
+        };
+        let labels = [
+            (None, format!("All {}", count(None))),
+            (
+                Some(OrderType::Sell),
+                format!("Sell {}", count(Some(OrderType::Sell))),
+            ),
+            (
+                Some(OrderType::Buy),
+                format!("Buy {}", count(Some(OrderType::Buy))),
+            ),
+        ];
+        let options: Vec<(Option<OrderType>, &str)> = labels
+            .iter()
+            .map(|(value, label)| (*value, label.as_str()))
+            .collect();
         ui.horizontal(|ui| {
-            ui.strong(format!("My orders ({})", orders.len()));
-            ui.separator();
-            ui.selectable_value(&mut self.filter, None, "All");
-            ui.selectable_value(&mut self.filter, Some(OrderType::Sell), "Sell");
-            ui.selectable_value(&mut self.filter, Some(OrderType::Buy), "Buy");
+            widgets::section_label(ui, "My orders");
         });
+        widgets::segmented(ui, &mut self.filter, &options);
+        ui.add_space(8.0);
 
         // Forget edits of orders that are gone, and reset edits whose order changed on the server.
         self.edits.retain(|id, edit| {
@@ -168,32 +227,22 @@ impl MarketApp {
             .filter(|(order, _)| self.filter.is_none_or(|t| order.order_type == t))
             .collect();
         if shown.is_empty() {
-            ui.label("No orders.");
+            widgets::empty_state(
+                ui,
+                "No orders",
+                "Orders you place on warframe.market show up here.",
+                &[],
+            );
             return;
         }
 
-        egui::ScrollArea::both()
+        egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Grid::new("market-orders")
-                    .striped(true)
-                    .num_columns(7)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.strong("Item");
-                        ui.strong("Type");
-                        ui.strong("Platinum");
-                        ui.strong("Quantity");
-                        ui.strong("Visible");
-                        ui.strong("");
-                        ui.strong("");
-                        ui.end_row();
-
-                        for (order, name) in shown {
-                            self.draw_order_row(ui, ctx, order, name);
-                            ui.end_row();
-                        }
-                    });
+                for (order, name) in shown {
+                    ui.push_id(&order.id, |ui| self.draw_order_row(ui, ctx, order, name));
+                    ui.add_space(6.0);
+                }
             });
     }
 
@@ -209,23 +258,55 @@ impl MarketApp {
             base,
             current: base,
         });
-
-        ui.hyperlink_to(name, market_url(name))
-            .on_hover_text("Open on warframe.market");
-        ui.label(order.order_type.label());
-        ui.add(
-            egui::DragValue::new(&mut edit.current.platinum)
-                .range(1..=MAX_PLATINUM)
-                .suffix("p"),
-        );
-        ui.add(egui::DragValue::new(&mut edit.current.quantity).range(1..=MAX_QUANTITY));
-        ui.checkbox(&mut edit.current.visible, "");
-
         let patch = edit.patch();
-        if ui
-            .add_enabled(!patch.is_empty(), egui::Button::new("Save"))
-            .clicked()
-        {
+        let dirty = !patch.is_empty();
+        let style = if dirty {
+            CardStyle::highlighted(palette::GOLD)
+        } else {
+            CardStyle::default()
+        }
+        .margin(8.0);
+
+        let mut save = false;
+        let mut revert = false;
+        let mut delete = false;
+        widgets::chamfer_card(ui, style, |ui| {
+            ui.set_width(ui.available_width() - 16.0);
+            ui.horizontal(|ui| {
+                let (label, tone) = match order.order_type {
+                    OrderType::Sell => ("Sell", Tone::Value),
+                    OrderType::Buy => ("Buy", Tone::Needed),
+                };
+                ui.add_sized([44.0, 20.0], |ui: &mut egui::Ui| {
+                    widgets::tag(ui, label, tone)
+                });
+                ui.add_sized([240.0, 20.0], |ui: &mut egui::Ui| {
+                    ui.hyperlink_to(name, market_url(name))
+                        .on_hover_text("Open on warframe.market")
+                });
+                ui.add(
+                    egui::DragValue::new(&mut edit.current.platinum)
+                        .range(1..=MAX_PLATINUM)
+                        .suffix("p"),
+                )
+                .on_hover_text("Price per piece");
+                ui.label(egui::RichText::new("×").color(palette::MUTED));
+                ui.add(egui::DragValue::new(&mut edit.current.quantity).range(1..=MAX_QUANTITY))
+                    .on_hover_text("Quantity");
+                widgets::toggle(ui, &mut edit.current.visible, "Visible")
+                    .on_hover_text("Hidden orders are only shown to you");
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    delete = ui.add(widgets::danger_button("Delete")).clicked();
+                    if dirty {
+                        save = ui.add(widgets::primary_button("Save")).clicked();
+                        revert = ui.add(widgets::quiet_button("Revert")).clicked();
+                    }
+                });
+            });
+        });
+
+        if save {
             self.market.send(
                 ctx,
                 MarketCommand::UpdateOrder {
@@ -234,7 +315,10 @@ impl MarketApp {
                 },
             );
         }
-        if ui.button("Delete").clicked() {
+        if revert {
+            self.edits.remove(&order.id);
+        }
+        if delete {
             self.confirm_delete = Some((order.id.clone(), name.to_string()));
         }
     }
@@ -245,13 +329,17 @@ impl MarketApp {
         };
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("market-delete-order")).show(ctx, |ui| {
-            ui.heading("Delete order?");
+            ui.label(
+                egui::RichText::new("DELETE ORDER?")
+                    .font(theme::display(16.0))
+                    .extra_letter_spacing(1.5),
+            );
             ui.label(format!(
                 "Your order for {name} will be removed from warframe.market."
             ));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Delete").clicked() {
+                if ui.add(widgets::danger_button("Delete")).clicked() {
                     self.market.send(ctx, MarketCommand::DeleteOrder { id });
                     close = true;
                 }
@@ -267,16 +355,34 @@ impl MarketApp {
 }
 
 fn draw_sign_in_unavailable(ui: &mut egui::Ui) {
-    ui.label(
-        "Signing in to warframe.market is not available for third-party apps yet, so orders \
-         can't be created or managed from WFinfo-rs.",
-    );
-    ui.label(
-        "warframe.market will open sign-in for apps like this one with OAuth 2.0. Until then, \
-         live prices are shown in the inventory, and orders are placed on the website.",
-    );
-    ui.add_space(4.0);
-    ui.hyperlink_to("Open warframe.market", "https://warframe.market/");
+    ui.vertical_centered(|ui| {
+        ui.add_space(32.0);
+        ui.label(
+            egui::RichText::new("ORDERS ARE MANAGED ON THE WEBSITE")
+                .font(theme::display(15.0))
+                .extra_letter_spacing(1.5),
+        );
+        ui.add_space(8.0);
+        ui.set_max_width(460.0);
+        ui.label(
+            egui::RichText::new(
+                "warframe.market does not let third-party apps sign in yet, so orders can't be \
+                 created or managed from WFinfo-rs. It will open sign-in for apps like this one \
+                 with OAuth 2.0.",
+            )
+            .color(palette::MUTED),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Until then, live prices and charts are in the Inventory window.")
+                .color(palette::MUTED),
+        );
+        ui.add_space(14.0);
+        ui.hyperlink_to(
+            egui::RichText::new("Open warframe.market ↗").color(palette::GOLD),
+            "https://warframe.market/",
+        );
+    });
 }
 
 #[cfg(test)]

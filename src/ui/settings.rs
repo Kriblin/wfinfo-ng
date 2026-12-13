@@ -13,7 +13,61 @@ use crate::{
         CacheRefreshState, CachedFileRefreshResult, DatabaseRefreshResult, database_cache_status,
         refresh_database_files_with_status,
     },
+    ui::theme::{
+        self, Tone, palette,
+        widgets::{self, CardStyle},
+    },
 };
+
+/// A page of the settings window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Detection,
+    Capture,
+    Hotkeys,
+    Market,
+    Files,
+    Logging,
+    Database,
+}
+
+impl Section {
+    const ALL: [Section; 7] = [
+        Section::Detection,
+        Section::Capture,
+        Section::Hotkeys,
+        Section::Market,
+        Section::Files,
+        Section::Logging,
+        Section::Database,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::Detection => "Detection",
+            Section::Capture => "Capture",
+            Section::Hotkeys => "Hotkeys",
+            Section::Market => "Market",
+            Section::Files => "Files",
+            Section::Logging => "Logging",
+            Section::Database => "Database",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Section::Detection => "How reward screens are found and captured.",
+            Section::Capture => "What is captured: the game window or the whole monitor.",
+            Section::Hotkeys => "Keys that start a scan by hand.",
+            Section::Market => "Which warframe.market prices are shown.",
+            Section::Files => "Where prices, items and your inventory are kept.",
+            Section::Logging => "What is written to the terminal.",
+            Section::Database => "Prices and item data, downloaded from the internet.",
+        }
+    }
+}
+
+const LOG_LEVELS: [&str; 6] = ["error", "warn", "info", "debug", "trace", "off"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsState {
@@ -111,7 +165,10 @@ impl SettingsState {
 
 pub struct SettingsApp {
     state: SettingsState,
-    status: Option<String>,
+    /// The settings as last loaded or saved, to tell whether there are unsaved changes.
+    saved: SettingsState,
+    section: Section,
+    status: Option<(Tone, String)>,
     config_path_hint: Option<String>,
     database_refresh_result: Option<DatabaseRefreshResult>,
     database_refresh_receiver:
@@ -128,8 +185,11 @@ impl SettingsApp {
             eprintln!("Failed to load config: {err}");
             Config::default()
         });
+        let state = SettingsState::from_config(&config);
         Self {
-            state: SettingsState::from_config(&config),
+            saved: state.clone(),
+            state,
+            section: Section::Detection,
             status: None,
             config_path_hint,
             database_refresh_result: database_cache_status(&config).ok(),
@@ -141,108 +201,274 @@ impl SettingsApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.poll_database_refresh();
 
-        ui.heading("WFinfo-rs Settings");
-        if let Some(path) = &self.config_path_hint {
-            ui.label(format!("Config file: {path}"));
-        }
-        ui.separator();
+        egui::Panel::left("settings-sections")
+            .resizable(false)
+            .exact_size(190.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
+            )
+            .show(ui, |ui| self.draw_sections(ui));
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        egui::Panel::bottom("settings-footer")
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette::PANEL)
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ui, |ui| self.draw_footer(ui));
+
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.inner_margin(20))
             .show(ui, |ui| {
-                card(ui, "Settings", |ui| self.settings_form(ui));
-                ui.add_space(8.0);
-                card(ui, "Database", |ui| self.database_section(ui));
-
-                if let Some(status) = &self.status {
-                    ui.add_space(8.0);
-                    ui.label(status);
-                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(self.section.label().to_uppercase())
+                                .font(theme::display(20.0))
+                                .extra_letter_spacing(1.5),
+                        );
+                        ui.label(
+                            egui::RichText::new(self.section.description()).color(palette::MUTED),
+                        );
+                        ui.add_space(12.0);
+                        widgets::chamfer_card(ui, CardStyle::default().margin(16.0), |ui| {
+                            ui.set_width((ui.available_width() - 32.0).min(560.0));
+                            self.draw_section(ui);
+                        });
+                    });
             });
     }
 
-    fn settings_form(&mut self, ui: &mut egui::Ui) {
-        let mut database_paths_changed = false;
-
-        egui::Grid::new("settings-form")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .striped(true)
-            .show(ui, |ui| {
-                text_row(ui, "Game log file path", &mut self.state.game_log_file_path);
-                text_row(ui, "Window name", &mut self.state.window_name);
-                text_row(ui, "Hotkey", &mut self.state.hotkey);
-                text_row(
-                    ui,
-                    "Snap-it hotkey (inventory screen)",
-                    &mut self.state.snapit_hotkey,
-                );
-
-                ui.label("Capture delay (ms)");
-                ui.add(egui::DragValue::new(&mut self.state.capture_delay_ms).speed(50));
-                ui.end_row();
-
-                database_paths_changed |=
-                    text_row(ui, "Prices file path", &mut self.state.prices_file_path).changed();
-                database_paths_changed |=
-                    text_row(ui, "Items file path", &mut self.state.items_file_path).changed();
-
-                ui.label("Inventory file path");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.state.inventory_file_path)
-                        .hint_text("empty = default, applies after restart")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.end_row();
-
-                text_row(ui, "Log level", &mut self.state.log_level);
-
-                ui.label("Log timestamps");
-                ui.checkbox(&mut self.state.log_timestamps, "");
-                ui.end_row();
-
-                ui.label("Save screenshots to test-images");
-                ui.checkbox(&mut self.state.save_screenshots, "");
-                ui.end_row();
-
-                ui.label("Capture mode");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.state.capture_mode, CaptureMode::Window, "Window");
-                    ui.radio_value(
-                        &mut self.state.capture_mode,
-                        CaptureMode::Monitor,
-                        "Monitor",
+    fn draw_sections(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("SETTINGS")
+                .font(theme::display(16.0))
+                .extra_letter_spacing(2.0),
+        );
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+            for section in Section::ALL {
+                let selected = self.section == section;
+                let text = egui::RichText::new(section.label()).color(if selected {
+                    palette::GOLD
+                } else {
+                    palette::TEXT
+                });
+                let response = ui
+                    .add(egui::Button::selectable(selected, text).min_size(egui::vec2(0.0, 28.0)));
+                if selected {
+                    let rect = response.rect;
+                    ui.painter().line_segment(
+                        [rect.left_top(), rect.left_bottom()],
+                        egui::Stroke::new(2.0, palette::GOLD),
                     );
-                });
-                ui.end_row();
-
-                ui.label("warframe.market platform")
-                    .on_hover_text("Applies after restart");
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("settings-market-platform")
-                        .selected_text(self.state.market_platform.label())
-                        .show_ui(ui, |ui| {
-                            for platform in MarketPlatform::ALL {
-                                ui.selectable_value(
-                                    &mut self.state.market_platform,
-                                    platform,
-                                    platform.label(),
-                                );
-                            }
-                        });
-                    ui.checkbox(&mut self.state.market_crossplay, "Include crossplay");
-                });
-                ui.end_row();
+                }
+                if response.clicked() {
+                    self.section = section;
+                }
+            }
+        });
+        if let Some(path) = &self.config_path_hint {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(path)
+                            .font(theme::mono(11.0))
+                            .color(palette::MUTED),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(path);
+                ui.label(
+                    egui::RichText::new("CONFIG FILE")
+                        .font(theme::display(10.0))
+                        .color(palette::MUTED),
+                );
             });
-
-        if database_paths_changed {
-            self.refresh_database_cache_status();
         }
+    }
 
-        ui.add_space(8.0);
-        if ui.button("Save settings").clicked() {
-            self.save_settings();
+    fn draw_footer(&mut self, ui: &mut egui::Ui) {
+        let dirty = self.state != self.saved;
+        ui.horizontal(|ui| {
+            if dirty {
+                ui.label(egui::RichText::new("●").color(palette::AMBER));
+                ui.label(egui::RichText::new("Unsaved changes").color(palette::AMBER));
+            } else if let Some((tone, text)) = &self.status {
+                let color = if *tone == Tone::Neutral {
+                    palette::MUTED
+                } else {
+                    tone.color()
+                };
+                ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+            } else {
+                ui.label(
+                    egui::RichText::new("Changes apply after a restart.").color(palette::MUTED),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(dirty, widgets::primary_button("Save"))
+                    .clicked()
+                {
+                    self.save_settings();
+                }
+                if ui
+                    .add_enabled(dirty, widgets::quiet_button("Revert"))
+                    .on_hover_text("Discard the unsaved changes")
+                    .clicked()
+                {
+                    self.state = self.saved.clone();
+                    self.refresh_database_cache_status();
+                }
+            });
+        });
+    }
+
+    fn draw_section(&mut self, ui: &mut egui::Ui) {
+        let state = &mut self.state;
+        match self.section {
+            Section::Detection => {
+                field(
+                    ui,
+                    "Game log file (EE.log)",
+                    "Reward screens are found in this log, so scans start by themselves. Usually \
+                     ~/.local/share/Steam/steamapps/compatdata/230410/pfx/drive_c/users/\
+                     steamuser/AppData/Local/Warframe/EE.log",
+                    |ui| path_edit(ui, &mut state.game_log_file_path, "not set: hotkey only"),
+                );
+                field(
+                    ui,
+                    "Capture delay",
+                    "Wait this long after the reward screen appears before capturing it.",
+                    |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut state.capture_delay_ms)
+                                .speed(50)
+                                .range(0..=10_000)
+                                .suffix(" ms"),
+                        )
+                    },
+                );
+                field(
+                    ui,
+                    "Save screenshots",
+                    "Keep every capture in test-images, to report recognition problems.",
+                    |ui| widgets::toggle(ui, &mut state.save_screenshots, "Save to test-images"),
+                );
+            }
+            Section::Capture => {
+                field(
+                    ui,
+                    "Capture mode",
+                    "Monitor captures the primary monitor; use it when the window is not found.",
+                    |ui| {
+                        widgets::segmented(
+                            ui,
+                            &mut state.capture_mode,
+                            &[
+                                (CaptureMode::Window, "Window"),
+                                (CaptureMode::Monitor, "Monitor"),
+                            ],
+                        )
+                    },
+                );
+                field(
+                    ui,
+                    "Window name",
+                    "Title of the game window. Some setups, such as gamescope, need a different one.",
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.window_name)
+                                .desired_width(f32::INFINITY),
+                        )
+                    },
+                );
+            }
+            Section::Hotkeys => {
+                field(
+                    ui,
+                    "Scan reward screen",
+                    "Scans the reward screen now, for example when the game log is not set.",
+                    |ui| hotkey_edit(ui, &mut state.hotkey),
+                );
+                field(
+                    ui,
+                    "Snap-it",
+                    "Reads the prime parts on the inventory screen.",
+                    |ui| hotkey_edit(ui, &mut state.snapit_hotkey),
+                );
+            }
+            Section::Market => {
+                field(
+                    ui,
+                    "Platform",
+                    "Prices are those of this platform's players.",
+                    |ui| {
+                        let options: Vec<(MarketPlatform, &str)> = MarketPlatform::ALL
+                            .iter()
+                            .map(|platform| (*platform, platform.label()))
+                            .collect();
+                        widgets::segmented(ui, &mut state.market_platform, &options)
+                    },
+                );
+                field(
+                    ui,
+                    "Crossplay",
+                    "Include orders from players on other platforms who trade crossplay.",
+                    |ui| widgets::toggle(ui, &mut state.market_crossplay, "Include crossplay"),
+                );
+            }
+            Section::Files => {
+                let mut changed = false;
+                changed |= field(
+                    ui,
+                    "Prices file",
+                    "prices.json. Empty uses the downloaded copy.",
+                    |ui| path_edit(ui, &mut state.prices_file_path, "default"),
+                )
+                .changed();
+                changed |= field(
+                    ui,
+                    "Items file",
+                    "filtered_items.json. Empty uses the downloaded copy.",
+                    |ui| path_edit(ui, &mut state.items_file_path, "default"),
+                )
+                .changed();
+                field(
+                    ui,
+                    "Inventory file",
+                    "Your owned prime parts and mastered sets. Empty uses the default location.",
+                    |ui| path_edit(ui, &mut state.inventory_file_path, "default"),
+                );
+                if changed {
+                    self.refresh_database_cache_status();
+                }
+            }
+            Section::Logging => {
+                field(
+                    ui,
+                    "Log level",
+                    "How much is written to the terminal.",
+                    |ui| {
+                        let options: Vec<(String, &str)> = LOG_LEVELS
+                            .iter()
+                            .map(|level| (level.to_string(), *level))
+                            .collect();
+                        widgets::segmented(ui, &mut state.log_level, &options)
+                    },
+                );
+                field(
+                    ui,
+                    "Timestamps",
+                    "Start each log line with the time.",
+                    |ui| widgets::toggle(ui, &mut state.log_timestamps, "Show timestamps"),
+                );
+            }
+            Section::Database => self.database_section(ui),
         }
     }
 
@@ -251,30 +477,33 @@ impl SettingsApp {
         self.status = Some(match config.validate() {
             Ok(()) => match config.save() {
                 Ok(()) => {
-                    let saved_path = Config::get_config_file_path()
-                        .ok()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "unknown location".to_string());
-                    format!("Saved to {saved_path}")
+                    self.saved = self.state.clone();
+                    (
+                        Tone::Success,
+                        "Saved. Changes apply after a restart.".to_string(),
+                    )
                 }
-                Err(err) => format!("Save failed: {err}"),
+                Err(err) => (Tone::Error, format!("Save failed: {err}")),
             },
-            Err(err) => format!("Validation failed: {err}"),
+            Err(err) => (Tone::Error, format!("Not saved: {err}")),
         });
     }
 
     fn database_section(&mut self, ui: &mut egui::Ui) {
         if let Some(result) = &self.database_refresh_result {
-            render_cached_file_status(ui, "Prices", &result.prices);
-            render_cached_file_status(ui, "Items", &result.items);
+            ui.horizontal_top(|ui| {
+                let width = (ui.available_width() - 8.0) / 2.0;
+                cached_file_tile(ui, "Prices", &result.prices, width);
+                cached_file_tile(ui, "Items", &result.items, width);
+            });
         }
 
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             let update_clicked = ui
                 .add_enabled(
                     !self.database_refresh_in_progress,
-                    egui::Button::new("Update database"),
+                    widgets::primary_button("Update database"),
                 )
                 .clicked();
             if update_clicked {
@@ -283,7 +512,7 @@ impl SettingsApp {
 
             if self.database_refresh_in_progress {
                 ui.spinner();
-                ui.label("Update in progress");
+                ui.label(egui::RichText::new("Downloading").color(palette::AMBER));
             }
         });
     }
@@ -293,7 +522,7 @@ impl SettingsApp {
         let (sender, receiver) = mpsc::channel();
         self.database_refresh_receiver = Some(receiver);
         self.database_refresh_in_progress = true;
-        self.status = Some("Refreshing database...".to_string());
+        self.status = Some((Tone::Working, "Updating the database…".to_string()));
         thread::spawn(move || {
             let result =
                 refresh_database_files_with_status(&config).map_err(|err| format!("{err:#}"));
@@ -309,20 +538,27 @@ impl SettingsApp {
 
         match receiver.try_recv() {
             Ok(Ok(result)) => {
-                self.status = Some(database_refresh_summary(&result));
+                let failed = [&result.prices, &result.items]
+                    .iter()
+                    .any(|file| file.state == CacheRefreshState::Failed);
+                let tone = if failed { Tone::Error } else { Tone::Success };
+                self.status = Some((tone, database_refresh_summary(&result)));
                 self.database_refresh_result = Some(result);
                 self.database_refresh_receiver = None;
                 self.database_refresh_in_progress = false;
             }
             Ok(Err(err)) => {
-                self.status = Some(format!("Refresh failed: {err}"));
+                self.status = Some((Tone::Error, format!("Refresh failed: {err}")));
                 self.refresh_database_cache_status();
                 self.database_refresh_receiver = None;
                 self.database_refresh_in_progress = false;
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.status = Some("Refresh failed: worker stopped before reporting".to_string());
+                self.status = Some((
+                    Tone::Error,
+                    "Refresh failed: worker stopped before reporting".to_string(),
+                ));
                 self.refresh_database_cache_status();
                 self.database_refresh_receiver = None;
                 self.database_refresh_in_progress = false;
@@ -347,41 +583,105 @@ impl eframe::App for SettingsApp {
     }
 }
 
-/// Renders a full-width bordered card with a heading.
-fn card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style())
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(title);
-            ui.add_space(4.0);
-            add_contents(ui);
-        });
-}
-
-/// Adds a `label | text field` row to a two-column grid.
-fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Response {
-    ui.label(label);
-    let response = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
-    ui.end_row();
+/// A setting: its name, the control and a hint below.
+fn field<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    add_control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.label(egui::RichText::new(label).color(palette::TEXT).strong());
+    let response = add_control(ui);
+    if !hint.is_empty() {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(hint)
+                    .font(theme::body(12.0))
+                    .color(palette::MUTED),
+            )
+            .wrap(),
+        );
+    }
+    ui.add_space(14.0);
     response
 }
 
-fn render_cached_file_status(ui: &mut egui::Ui, label: &str, result: &CachedFileRefreshResult) {
-    ui.group(|ui| {
+/// A full-width field for a file path, in the monospaced face.
+fn path_edit(ui: &mut egui::Ui, value: &mut String, placeholder: &str) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .font(theme::mono(12.0))
+            .hint_text(placeholder)
+            .desired_width(f32::INFINITY),
+    )
+}
+
+/// A field for a hotkey such as `Shift+F12`, with an error when it cannot be parsed.
+fn hotkey_edit(ui: &mut egui::Ui, value: &mut String) -> egui::Response {
+    let valid = value
+        .trim()
+        .parse::<global_hotkey::hotkey::HotKey>()
+        .is_ok();
+    let response = ui.add(
+        egui::TextEdit::singleline(value)
+            .font(theme::mono(13.0))
+            .desired_width(180.0),
+    );
+    if !valid {
+        ui.label(
+            egui::RichText::new("Not a valid hotkey, for example F12 or Shift+F12.")
+                .font(theme::body(12.0))
+                .color(palette::RED),
+        );
+    }
+    response
+}
+
+/// The state of one downloaded database file.
+fn cached_file_tile(ui: &mut egui::Ui, label: &str, result: &CachedFileRefreshResult, width: f32) {
+    widgets::chamfer_card(ui, CardStyle::default().fill(palette::PANEL), |ui| {
+        ui.set_width(width - 20.0);
         ui.horizontal(|ui| {
-            ui.strong(label);
-            ui.label(refresh_state_label(&result.state));
+            ui.label(
+                egui::RichText::new(label.to_uppercase())
+                    .font(theme::display(13.0))
+                    .extra_letter_spacing(1.0),
+            );
+            let tone = match result.state {
+                CacheRefreshState::Updated | CacheRefreshState::NotModified => Tone::Success,
+                CacheRefreshState::Skipped => Tone::Neutral,
+                CacheRefreshState::Failed => Tone::Error,
+            };
+            widgets::tag(ui, refresh_state_label(&result.state), tone);
             if let Some(status) = result.http_status {
-                ui.label(format!("HTTP {status}"));
+                ui.label(
+                    egui::RichText::new(format!("HTTP {status}"))
+                        .font(theme::mono(11.0))
+                        .color(palette::MUTED),
+                );
             }
         });
-        ui.label(format!("Path: {}", result.path.display()));
-        ui.label(format!(
-            "Version: {}",
-            result.etag.as_deref().unwrap_or("No stored ETag")
-        ));
-        ui.label(&result.message);
+        let path = result.path.display().to_string();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&path)
+                    .font(theme::mono(11.0))
+                    .color(palette::MUTED),
+            )
+            .truncate(),
+        )
+        .on_hover_text(path);
+        ui.label(
+            egui::RichText::new(format!(
+                "Version {}",
+                result.etag.as_deref().unwrap_or("unknown")
+            ))
+            .font(theme::mono(11.0))
+            .color(palette::MUTED),
+        );
+        ui.add(
+            egui::Label::new(egui::RichText::new(&result.message).font(theme::body(12.0))).wrap(),
+        );
     });
 }
 
