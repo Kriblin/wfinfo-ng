@@ -8,7 +8,7 @@ use anyhow::Result;
 use eframe::egui;
 
 use crate::{
-    config::{CaptureMode, Config},
+    config::{CaptureMode, Config, MarketPlatform},
     database::cache::{
         CacheRefreshState, CachedFileRefreshResult, DatabaseRefreshResult, database_cache_status,
         refresh_database_files_with_status,
@@ -29,6 +29,8 @@ pub struct SettingsState {
     pub log_timestamps: bool,
     pub save_screenshots: bool,
     pub capture_mode: CaptureMode,
+    pub market_platform: MarketPlatform,
+    pub market_crossplay: bool,
 }
 
 impl SettingsState {
@@ -62,6 +64,8 @@ impl SettingsState {
             log_timestamps: config.log_timestamps,
             save_screenshots: config.save_screenshots,
             capture_mode: config.capture_mode.clone(),
+            market_platform: config.market_platform,
+            market_crossplay: config.market_crossplay,
         }
     }
 
@@ -79,6 +83,8 @@ impl SettingsState {
             log_timestamps: self.log_timestamps,
             save_screenshots: self.save_screenshots,
             capture_mode: self.capture_mode.clone(),
+            market_platform: self.market_platform,
+            market_crossplay: self.market_crossplay,
         }
     }
 
@@ -208,6 +214,24 @@ impl SettingsApp {
                         CaptureMode::Monitor,
                         "Monitor",
                     );
+                });
+                ui.end_row();
+
+                ui.label("warframe.market platform")
+                    .on_hover_text("Applies after restart");
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("settings-market-platform")
+                        .selected_text(self.state.market_platform.label())
+                        .show_ui(ui, |ui| {
+                            for platform in MarketPlatform::ALL {
+                                ui.selectable_value(
+                                    &mut self.state.market_platform,
+                                    platform,
+                                    platform.label(),
+                                );
+                            }
+                        });
+                    ui.checkbox(&mut self.state.market_crossplay, "Include crossplay");
                 });
                 ui.end_row();
             });
@@ -424,6 +448,8 @@ mod tests {
             log_timestamps: true,
             save_screenshots: false,
             capture_mode: CaptureMode::Window,
+            market_platform: MarketPlatform::Pc,
+            market_crossplay: false,
         };
 
         let state = SettingsState::from_config(&config);
@@ -470,6 +496,8 @@ mod tests {
             log_timestamps: false,
             save_screenshots: false,
             capture_mode: CaptureMode::Window,
+            market_platform: MarketPlatform::Pc,
+            market_crossplay: false,
         };
         let state = SettingsState::from_config(&config);
         let dir = unique_temp_dir();

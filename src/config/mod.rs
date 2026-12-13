@@ -90,6 +90,57 @@ pub struct Config {
     /// Capture mode (Window or Monitor)
     #[serde(default)]
     pub capture_mode: CaptureMode,
+
+    /// Platform whose warframe.market prices are shown
+    #[serde(default)]
+    pub market_platform: MarketPlatform,
+
+    /// Whether warframe.market prices include crossplay orders from other platforms
+    #[serde(default)]
+    pub market_crossplay: bool,
+}
+
+/// A warframe.market platform. Serialized as the value of the API's `Platform` header.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MarketPlatform {
+    #[default]
+    Pc,
+    Ps4,
+    Xbox,
+    Switch,
+    Mobile,
+}
+
+impl MarketPlatform {
+    pub const ALL: [MarketPlatform; 5] = [
+        MarketPlatform::Pc,
+        MarketPlatform::Ps4,
+        MarketPlatform::Xbox,
+        MarketPlatform::Switch,
+        MarketPlatform::Mobile,
+    ];
+
+    /// The value of the `Platform` header.
+    pub fn api_value(self) -> &'static str {
+        match self {
+            MarketPlatform::Pc => "pc",
+            MarketPlatform::Ps4 => "ps4",
+            MarketPlatform::Xbox => "xbox",
+            MarketPlatform::Switch => "switch",
+            MarketPlatform::Mobile => "mobile",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MarketPlatform::Pc => "PC",
+            MarketPlatform::Ps4 => "PlayStation",
+            MarketPlatform::Xbox => "Xbox",
+            MarketPlatform::Switch => "Switch",
+            MarketPlatform::Mobile => "Mobile",
+        }
+    }
 }
 
 fn default_snapit_hotkey() -> String {
@@ -116,6 +167,8 @@ impl Default for Config {
             log_timestamps: false,
             save_screenshots: false,
             capture_mode: CaptureMode::Window,
+            market_platform: MarketPlatform::Pc,
+            market_crossplay: false,
         }
     }
 }
@@ -300,6 +353,30 @@ mod tests {
             .join("\n");
         let config: Config = toml::from_str(&old).expect("old config should load");
         assert_eq!(config.snapit_hotkey, "shift+F12");
+    }
+
+    #[test]
+    fn market_platform_round_trips_and_defaults_to_pc() {
+        let old = toml::to_string(&without_log_file())
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("market_"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: Config = toml::from_str(&old).expect("old config should load");
+        assert_eq!(config.market_platform, MarketPlatform::Pc);
+        assert!(!config.market_crossplay);
+
+        let config = Config {
+            market_platform: MarketPlatform::Ps4,
+            market_crossplay: true,
+            ..without_log_file()
+        };
+        let saved = toml::to_string(&config).unwrap();
+        assert!(saved.contains("market_platform = \"ps4\""));
+        let loaded: Config = toml::from_str(&saved).unwrap();
+        assert_eq!(loaded.market_platform, MarketPlatform::Ps4);
+        assert!(loaded.market_crossplay);
     }
 
     fn temp_base(name: &str) -> PathBuf {
