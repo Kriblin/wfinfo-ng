@@ -2,13 +2,13 @@
 name = "wfinfo-rs"
 version = "0.6.0"
 edition = "2024"
+# The oldest Rust the locked dependencies build with (xberg-tesseract 1.5 needs 1.99).
+rust-version = "1.99"
 default-run = "wfinfo-rs"
 description = "Linux-compatible Warframe relic reward value overlay (WFinfo port)"
 license = "GPL-3.0-only"
 repository = "https://gitlab.com/kriblin-tools/wfinfo-rs"
 readme = "README.md"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
 name = "wfinfo"
@@ -20,27 +20,34 @@ name = "wfinfo-rs"
 path = "src/bin/main.rs"
 test = false
 
+# Development tools, built only with `--features dev-tools` so that `cargo install` leaves them out.
 [[bin]]
 name = "image"
 path = "src/bin/image.rs"
 test = false
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "theme_tune"
 path = "src/bin/theme_tune.rs"
 test = false
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "snapit"
 path = "src/bin/snapit.rs"
 test = false
+required-features = ["dev-tools"]
 
 [features]
 default = ["static-tesseract"]
 # Download and statically link Leptonica/Tesseract at build time (self-contained binary).
 static-tesseract = ["xberg-tesseract/static-linking"]
-# Link the system Tesseract/Leptonica via pkg-config (used by distro packages).
+# Link the system Tesseract/Leptonica via pkg-config (used by distro packages). Excludes
+# static-tesseract: build with `--no-default-features --features system-tesseract`.
 system-tesseract = ["xberg-tesseract/dynamic-linking"]
+# Build the development tools image, theme_tune and snapit.
+dev-tools = []
 
 [dependencies]
 anyhow = "1.0"
@@ -59,7 +66,7 @@ ordered-float = { version = "5.5", features = ["serde"] }
 palette = "0.7.7"
 rayon = "1.12"
 rdev = "0.5.3"
-serde = { version = "1.0.230", features = ["serde_derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde-aux = "4.7.0"
 serde_json = "1.0"
 toml = "1.2"
@@ -71,6 +78,9 @@ log = "0.4"
 env_logger = "0.11"
 reqwest = { version = "0.13", features = ["blocking"] }
 dirs = "7.0"
+
+[dev-dependencies]
+approx = "0.7.0"
 
 [profile.dev.package."*"]
 debug = false
@@ -96,6 +106,6 @@ opt-level = 3
 
 [profile.release]
 strip = true
-
-[dev-dependencies]
-approx = "0.7.0"
+# Smaller and slightly faster binary, at the cost of longer release builds.
+lto = "thin"
+codegen-units = 1

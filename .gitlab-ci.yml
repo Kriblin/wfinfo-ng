@@ -40,7 +40,7 @@ clippy:
     - format
   script:
     - rustup component add clippy
-    - cargo clippy --all-targets -- -D warnings
+    - cargo clippy --all-targets --features dev-tools -- -D warnings
 
 test:
   stage: testing
@@ -59,7 +59,7 @@ release-build:
     - clippy
     - test
   script:
-    - cargo build --release
+    - cargo build --release --features dev-tools
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   artifacts:

@@ -141,7 +141,7 @@ The tools share the `wfinfo-rs` binary with the app and run as subcommands (`wfi
 
 Up to 0.3 these were separate binaries (`wfinfo-settings`, `wfinfo-ability-timer`, `wfinfo-relics`). Merging them into one binary avoids shipping the GUI and OCR libraries several times and cuts the installed size by more than half.
 
-Development tools (built from source, not packaged):
+Development tools (built from source, not packaged). They need the `dev-tools` feature, e.g. `cargo run --release --features dev-tools --bin snapit -- <args>`, so `cargo install` leaves them out:
 - `theme_tune`: Debugging tool for tuning UI theme detection and color ranges (not packaged).
 - `image`: Tool to batch process images for OCR verification and labeling (not packaged).
 - `snapit`: Runs Snap-it on inventory screenshots; `--write-labels` writes the results to `labels.json` next to the images, to be checked and used as test data (not packaged).
