@@ -19,10 +19,12 @@ const MARKET_ITEM_URL: &str = "https://warframe.market/items/";
 
 /// The warframe.market slug of an item name, e.g. "Titania Prime Set" → `titania_prime_set`.
 pub fn market_slug(item_name: &str) -> String {
+    // warframe.market spells "&" out, e.g. "Cobra & Crane Prime Set" → `cobra_and_crane_prime_set`.
     let cleaned: String = item_name
         .to_lowercase()
+        .replace('&', " and ")
         .chars()
-        .filter(|c| !matches!(c, '\'' | '&' | '(' | ')'))
+        .filter(|c| !matches!(c, '\'' | '(' | ')'))
         .collect();
     cleaned.split_whitespace().collect::<Vec<_>>().join("_")
 }
@@ -49,6 +51,14 @@ mod tests {
         assert_eq!(
             market_slug("Akjagara Prime Receiver"),
             "akjagara_prime_receiver"
+        );
+        assert_eq!(
+            market_slug("Cobra & Crane Prime Set"),
+            "cobra_and_crane_prime_set"
+        );
+        assert_eq!(
+            market_slug("Silva & Aegis Prime Blade"),
+            "silva_and_aegis_prime_blade"
         );
     }
 }
