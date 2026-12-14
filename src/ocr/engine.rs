@@ -20,6 +20,7 @@ static OCR: Mutex<Option<Tesseract>> = Mutex::new(None);
 /// Guards [`register_exit_hook`], so the hook is registered only once.
 static REGISTER_EXIT_HOOK: Once = Once::new();
 
+#[expect(unsafe_code, reason = "std has no binding for libc's atexit")]
 unsafe extern "C" {
     /// libc's `atexit`: runs `callback` when the process exits.
     fn atexit(callback: extern "C" fn()) -> c_int;
@@ -57,6 +58,7 @@ fn create_tesseract() -> Result<Tesseract> {
 /// dictionary cache, and registers that cache's destructor, only when it first recognizes
 /// something, not in `init`. One recognition of a blank image creates the cache first, so the hook
 /// registered afterwards runs before the cache's leak check.
+#[expect(unsafe_code, reason = "calls libc's atexit, see the SAFETY comment")]
 fn register_exit_hook(ocr: &Tesseract) {
     REGISTER_EXIT_HOOK.call_once(|| {
         let blank =

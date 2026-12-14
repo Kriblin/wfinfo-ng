@@ -1,0 +1,3 @@
+# Tests may unwrap: a failing unwrap is a failing test.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -266,11 +266,17 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
 /// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
 /// `WFINFO_RS_BACKEND=wayland` keeps the default backend.
 #[cfg_attr(
-    not(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    )),
-    allow(dead_code)
+    all(
+        not(test),
+        not(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))
+    ),
+    expect(
+        dead_code,
+        reason = "only the X11 event-loop hook and the tests use it"
+    )
 )]
 fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
     has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
