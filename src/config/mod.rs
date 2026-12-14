@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
@@ -235,6 +235,18 @@ impl Config {
         Ok(())
     }
 
+    /// The config file to use: the one passed with `--config-file`, or the default path.
+    ///
+    /// A passed file must exist, so a mistyped path is reported instead of starting with a fresh
+    /// default config written to it. Only the default file is created on first run.
+    pub fn resolve_file_path(passed: Option<&Path>) -> Result<PathBuf> {
+        match passed {
+            Some(path) if path.is_file() => Ok(path.to_path_buf()),
+            Some(path) => bail!("Config file not found: {}", path.display()),
+            None => Self::get_config_file_path(),
+        }
+    }
+
     /// Get the default config file path
     pub fn get_config_file_path() -> Result<PathBuf> {
         let config_dir = app_dir(
@@ -412,6 +424,26 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    #[test]
+    fn passed_config_file_must_exist() {
+        let base = temp_base("passed");
+        let existing = base.join("config.toml");
+        fs::write(&existing, "").unwrap();
+        let missing = base.join("confg.toml");
+
+        assert_eq!(
+            Config::resolve_file_path(Some(&existing)).unwrap(),
+            existing
+        );
+        assert!(Config::resolve_file_path(Some(&missing)).is_err());
+        assert!(!missing.exists());
+        assert_eq!(
+            Config::resolve_file_path(None).unwrap(),
+            Config::get_config_file_path().unwrap()
+        );
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
