@@ -11,7 +11,7 @@ use std::{
 };
 
 use eframe::egui;
-use log::warn;
+use log::{error, warn};
 
 use crate::config::MarketPlatform;
 
@@ -253,23 +253,31 @@ pub struct MarketHandle {
 }
 
 impl MarketHandle {
-    /// Starts the worker thread. Nothing is requested until the first command.
-    /// Starts the worker. Prices and orders are those of `platform`, plus crossplay orders from
-    /// other platforms with `crossplay`.
+    /// Starts the worker thread. Nothing is requested until the first command. Prices and orders
+    /// are those of `platform`, plus crossplay orders from other platforms with `crossplay`.
+    ///
+    /// If the thread cannot be started, the handle reports that in its status message; commands
+    /// then fail the same way as after the worker stopped.
     pub fn spawn(platform: MarketPlatform, crossplay: bool) -> Self {
         let (sender, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(MarketState::default()));
         let repaint = Arc::new(Mutex::new(None));
         let worker = Worker {
-            state: state.clone(),
-            repaint: repaint.clone(),
+            state: Arc::clone(&state),
+            repaint: Arc::clone(&repaint),
             platform,
             crossplay,
         };
-        thread::Builder::new()
+        // On failure the closure, and with it the receiver, is dropped, so `send` reports it.
+        if let Err(err) = thread::Builder::new()
             .name("warframe-market".to_string())
             .spawn(move || worker.run(receiver))
-            .expect("failed to start the warframe.market worker thread");
+        {
+            error!("Failed to start the warframe.market worker thread: {err}");
+            lock(&state).message = Some(StatusMessage::error(format!(
+                "Could not start the warframe.market worker: {err}"
+            )));
+        }
         Self {
             sender,
             state,
@@ -418,7 +426,7 @@ impl Worker {
                 Ok(())
             }
             MarketCommand::RefreshOrders => self.refresh_orders(client),
-            MarketCommand::CreateOrder(request) => self.create_order(client, request),
+            MarketCommand::CreateOrder(request) => self.create_order(client, &request),
             MarketCommand::UpdateOrder { id, patch } => {
                 if patch.is_empty() {
                     return Ok(());
@@ -459,7 +467,7 @@ impl Worker {
     fn create_order(
         &self,
         client: &mut MarketClient,
-        request: OrderRequest,
+        request: &OrderRequest,
     ) -> Result<(), MarketError> {
         let item = client.item(&request.slug)?;
         if !item.subtypes.is_empty()
@@ -524,7 +532,7 @@ impl Worker {
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

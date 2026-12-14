@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use anyhow::Context;
+
 use crate::{
     config::Config,
     database::{Database, cache::ensure_database_files},
@@ -34,10 +36,7 @@ fn relic_values(database: &Database, relics: &HashMap<String, Relic>, relic_coun
             match max_value {
                 Some((refinement, value)) => Some((name.to_owned(), *refinement, *value)),
                 None => {
-                    eprintln!(
-                        "Warning: Could not determine best refinement for relic {}",
-                        name
-                    );
+                    eprintln!("Warning: Could not determine best refinement for relic {name}");
                     None
                 }
             }
@@ -49,7 +48,7 @@ fn relic_values(database: &Database, relics: &HashMap<String, Relic>, relic_coun
     sorted_relics
         .iter()
         .take(list_length / 2)
-        .for_each(|(name, refinement, value)| println!("{}:\t{:?}\t{}", name, refinement, value));
+        .for_each(|(name, refinement, value)| println!("{name}:\t{refinement:?}\t{value}"));
     if sorted_relics.len() > list_length / 2 {
         println!("...");
         sorted_relics
@@ -58,7 +57,7 @@ fn relic_values(database: &Database, relics: &HashMap<String, Relic>, relic_coun
             .take((list_length / 2).min(sorted_relics.len() - (list_length / 2)))
             .rev()
             .for_each(|(name, refinement, value)| {
-                println!("{}:\t{:?}\t{}", name, refinement, value)
+                println!("{name}:\t{refinement:?}\t{value}");
             });
     }
 }
@@ -71,7 +70,7 @@ fn best_trace_dump(database: &Database) {
         ("Neo", &database.relics.neo),
         ("Axi", &database.relics.axi),
     ] {
-        for (name, relic) in relic_group.iter() {
+        for (name, relic) in relic_group {
             let intact = database.shared_relic_value(relic, Refinement::Intact, 4);
             let radiant = database.shared_relic_value(relic, Refinement::Radiant, 4);
             relics.push((format!("{prefix} {name}"), radiant - intact));
@@ -84,7 +83,7 @@ fn best_trace_dump(database: &Database) {
     println!("...");
     sorted_relics
         .iter()
-        .for_each(|(name, value)| println!("{}:  \t{}", name, value));
+        .for_each(|(name, value)| println!("{name}:  \t{value}"));
 }
 
 /// Relic tier to show, or the best Void Trace use.
@@ -99,13 +98,17 @@ pub enum RelicType {
 }
 
 /// Prints the value of the relics of one tier, refined with `relic_count` relics.
-pub fn run(relic_type: RelicType, relic_count: u32) -> Result<(), Box<dyn std::error::Error>> {
-    let (prices_path, items_path) = ensure_database_files(&Config::default())
-        .map_err(|e| format!("Error updating database files: {}", e))?;
+///
+/// # Errors
+///
+/// Returns an error if the item database cannot be downloaded or loaded.
+pub fn run(relic_type: RelicType, relic_count: u32) -> anyhow::Result<()> {
+    let (prices_path, items_path) =
+        ensure_database_files(&Config::default()).context("Error updating database files")?;
 
     // Load the database
-    let database = Database::load_from_file(&prices_path, &items_path)
-        .map_err(|e| format!("Error loading database: {}", e))?;
+    let database =
+        Database::load_from_file(&prices_path, &items_path).context("Error loading database")?;
 
     let relics = match relic_type {
         RelicType::Lith => &database.relics.lith,

@@ -46,7 +46,7 @@ impl Database {
         })?;
 
         let price_list: Vec<PriceItem> = serde_json::from_str(&text).map_err(|e| {
-            DatabaseError::InvalidFormat(format!("Failed to parse prices JSON: {}", e))
+            DatabaseError::InvalidFormat(format!("Failed to parse prices JSON: {e}"))
         })?;
 
         Ok(price_list
@@ -61,13 +61,13 @@ impl Database {
         })?;
 
         let mut json = serde_json::from_str(&text).map_err(|e| {
-            DatabaseError::InvalidFormat(format!("Failed to parse filtered items JSON: {}", e))
+            DatabaseError::InvalidFormat(format!("Failed to parse filtered items JSON: {e}"))
         })?;
 
         remove_empty_relics_from_json(&mut json)?;
 
         serde_json::from_value(json).map_err(|e| {
-            DatabaseError::InvalidFormat(format!("Failed to convert JSON to FilteredItems: {}", e))
+            DatabaseError::InvalidFormat(format!("Failed to convert JSON to FilteredItems: {e}"))
                 .into()
         })
     }
@@ -82,10 +82,10 @@ impl Database {
 
         for (equipment_name, equipment_item) in eqmt {
             let item_type = equipment_item.item_type;
-            let set_name = format!("{} Set", equipment_name);
+            let set_name = format!("{equipment_name} Set");
             let set_platinum = price_table.get(&set_name).copied();
             if set_platinum.is_none() {
-                warn!("Failed to find price for item: {}", set_name);
+                warn!("Failed to find price for item: {set_name}");
             }
 
             let mut parts = Vec::new();
@@ -93,7 +93,7 @@ impl Database {
                 let drop_name = drop_name_for(&name, item_type);
                 let platinum = price_table
                     .get(&name)
-                    .or_else(|| price_table.get(&format!("{} Blueprint", name)))
+                    .or_else(|| price_table.get(&format!("{name} Blueprint")))
                     .copied();
 
                 match platinum {
@@ -103,7 +103,7 @@ impl Database {
                         platinum,
                         ducats: ducat_item.ducats,
                     }),
-                    None => warn!("Failed to find price for item: {}", name),
+                    None => warn!("Failed to find price for item: {name}"),
                 }
 
                 parts.push(SetPart {
@@ -136,8 +136,8 @@ impl Database {
         }
 
         items.extend(ignored_items.into_keys().map(|name| Item {
-            name: name.to_owned(),
-            drop_name: name.to_owned(),
+            name: name.clone(),
+            drop_name: name,
             platinum: 0.0,
             ducats: 0,
         }));
@@ -161,7 +161,7 @@ fn drop_name_for(name: &str, item_type: EquipmentType) -> String {
         EquipmentType::Warframes | EquipmentType::Archwing
             if item_is_part && !name.ends_with("Blueprint") =>
         {
-            format!("{} Blueprint", name)
+            format!("{name} Blueprint")
         }
         _ => name.to_owned(),
     }

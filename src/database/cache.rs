@@ -340,8 +340,7 @@ fn default_database_dir() -> Result<PathBuf> {
 pub(crate) fn temp_file_path(destination: &Path) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
+        .map_or_default(|duration| duration.as_nanos());
     let file_name = destination
         .file_name()
         .and_then(|name| name.to_str())
@@ -547,7 +546,7 @@ mod tests {
         .unwrap();
 
         let observed_etags = Arc::new(Mutex::new(Vec::new()));
-        let observed_etags_clone = observed_etags.clone();
+        let observed_etags_clone = Arc::clone(&observed_etags);
         let result = refresh_database_files_with_fetcher(&config, move |url, etag| {
             observed_etags_clone
                 .lock()
@@ -728,7 +727,7 @@ mod tests {
         fs::write(config.items_file_path.as_ref().unwrap(), "{}").unwrap();
 
         let observed_etags = Arc::new(Mutex::new(Vec::new()));
-        let observed_etags_clone = observed_etags.clone();
+        let observed_etags_clone = Arc::clone(&observed_etags);
         refresh_database_files_with_fetcher(&config, move |url, etag| {
             observed_etags_clone
                 .lock()

@@ -203,37 +203,37 @@ mod test {
     fn validate_shared_relic_values() {
         let database = Database::load_test_data().expect("Failed to load database");
 
-        for (name, relic) in database.relics.lith.iter() {
-            println!("{} {:#?}", name, relic);
+        for (name, relic) in &database.relics.lith {
+            println!("{name} {relic:#?}");
             assert_relative_eq!(
                 database.shared_relic_value(relic, Refinement::Radiant, 4),
                 database.shared_relic_value_bruteforce(relic, Refinement::Radiant, 4),
                 epsilon = 0.01
-            )
+            );
         }
-        for (name, relic) in database.relics.meso.iter() {
-            println!("{} {:#?}", name, relic);
+        for (name, relic) in &database.relics.meso {
+            println!("{name} {relic:#?}");
             assert_relative_eq!(
                 database.shared_relic_value(relic, Refinement::Radiant, 4),
                 database.shared_relic_value_bruteforce(relic, Refinement::Radiant, 4),
                 epsilon = 0.01
-            )
+            );
         }
-        for (name, relic) in database.relics.neo.iter() {
-            println!("{} {:#?}", name, relic);
+        for (name, relic) in &database.relics.neo {
+            println!("{name} {relic:#?}");
             assert_relative_eq!(
                 database.shared_relic_value(relic, Refinement::Radiant, 4),
                 database.shared_relic_value_bruteforce(relic, Refinement::Radiant, 4),
                 epsilon = 0.01
-            )
+            );
         }
-        for (name, relic) in database.relics.axi.iter() {
-            println!("{} {:#?}", name, relic);
+        for (name, relic) in &database.relics.axi {
+            println!("{name} {relic:#?}");
             assert_relative_eq!(
                 database.shared_relic_value(relic, Refinement::Radiant, 4),
                 database.shared_relic_value_bruteforce(relic, Refinement::Radiant, 4),
                 epsilon = 0.01
-            )
+            );
         }
     }
 

@@ -19,13 +19,19 @@ use eframe::epaint::ColorImage;
 use image::{DynamicImage, ImageReader, Rgb};
 use palette::{FromColor, Hsl, Srgb};
 
-pub fn run() -> eframe::Result {
+/// Opens the theme detection tuning window (development tool).
+///
+/// # Errors
+///
+/// Returns an error if the window cannot be created.
+pub fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions::default();
     eframe::run_native(
         "Tune theme detection",
         options,
         Box::new(|_cc| Ok(Box::<MyApp>::default())),
-    )
+    )?;
+    Ok(())
 }
 
 struct MyApp {
@@ -35,25 +41,25 @@ struct MyApp {
 
     ocr_request_sender: Sender<(usize, HslRange<f32>)>,
     ocr_response_receiver: Receiver<Vec<(String, String)>>,
-    ocr_result: Option<Vec<(String, String)>>,
+    ocr_result: Option<OcrResponse>,
 
     settings: HslRange<f32>,
 }
 
 impl Default for MyApp {
     fn default() -> Self {
-        let original_images = std::env::args()
+        let original_images: Vec<DynamicImage> = std::env::args()
             .skip(1)
             .filter_map(|name| match ImageReader::open(&name) {
                 Ok(reader) => match reader.decode() {
                     Ok(image) => Some(image),
                     Err(e) => {
-                        eprintln!("Error decoding image {}: {}", name, e);
+                        eprintln!("Error decoding image {name}: {e}");
                         None
                     }
                 },
                 Err(e) => {
-                    eprintln!("Error opening image {}: {}", name, e);
+                    eprintln!("Error opening image {name}: {e}");
                     None
                 }
             })
@@ -78,13 +84,12 @@ impl Default for MyApp {
     }
 }
 
-#[allow(clippy::type_complexity)]
-fn spawn_ocr_thread(
-    images: &Vec<DynamicImage>,
-) -> (
-    Sender<(usize, HslRange<f32>)>,
-    Receiver<Vec<(String, String)>>,
-) {
+/// A request to run OCR on image `.0` with the theme color range `.1`.
+type OcrRequest = (usize, HslRange<f32>);
+/// The OCR text and the matched item name of each reward of a request.
+type OcrResponse = Vec<(String, String)>;
+
+fn spawn_ocr_thread(images: &[DynamicImage]) -> (Sender<OcrRequest>, Receiver<OcrResponse>) {
     let (request_sender, request_receiver): (Sender<_>, Receiver<_>) = channel();
     let (response_sender, response_receiver) = channel();
     let images = images.to_owned();
@@ -93,12 +98,12 @@ fn spawn_ocr_thread(
         let (prices_path, items_path) = match ensure_database_files(&Config::default()) {
             Ok(paths) => paths,
             Err(e) => {
-                eprintln!("Error updating database files: {}", e);
+                eprintln!("Error updating database files: {e}");
                 if let Err(send_err) = response_sender.send(vec![(
                     "ERROR".to_string(),
-                    format!("Failed to update database files: {}", e),
+                    format!("Failed to update database files: {e}"),
                 )]) {
-                    eprintln!("Error sending database error: {}", send_err);
+                    eprintln!("Error sending database error: {send_err}");
                 }
                 return;
             }
@@ -108,13 +113,13 @@ fn spawn_ocr_thread(
         let database = match Database::load_from_file(&prices_path, &items_path) {
             Ok(db) => db,
             Err(e) => {
-                eprintln!("Error loading database: {}", e);
+                eprintln!("Error loading database: {e}");
                 // Send an error message to the UI and exit the thread
                 if let Err(send_err) = response_sender.send(vec![(
                     "ERROR".to_string(),
-                    format!("Failed to load database: {}", e),
+                    format!("Failed to load database: {e}"),
                 )]) {
-                    eprintln!("Error sending database error: {}", send_err);
+                    eprintln!("Error sending database error: {send_err}");
                 }
                 return;
             }
@@ -126,7 +131,7 @@ fn spawn_ocr_thread(
                 match request_receiver.recv() {
                     Ok(request) => request,
                     Err(e) => {
-                        eprintln!("Error receiving request: {}", e);
+                        eprintln!("Error receiving request: {e}");
                         return; // Exit the thread if the channel is closed
                     }
                 };
@@ -142,17 +147,17 @@ fn spawn_ocr_thread(
 
             // Ensure index is valid
             if index >= images.len() {
-                eprintln!("Invalid image index: {}", index);
+                eprintln!("Invalid image index: {index}");
                 continue;
             }
 
             let image: &DynamicImage = &images[index];
             let (strings, _theme) = ocr::reward_image_to_reward_names(
-                image.clone(),
+                image,
                 Some(Theme::Custom(last_request.to_ordered())),
             )
             .unwrap_or_else(|e| {
-                eprintln!("OCR error: {:?}", e);
+                eprintln!("OCR error: {e:?}");
                 (vec![], Theme::Vitruvian)
             });
 
@@ -162,14 +167,13 @@ fn spawn_ocr_thread(
                     let item = database.find_item(&normalize_string(string), None);
                     (
                         string.to_owned(),
-                        item.map(|item| item.drop_name.to_owned())
-                            .unwrap_or_else(|| "None".to_string()),
+                        item.map_or_else(|| "None".to_string(), |item| item.drop_name.clone()),
                     )
                 })
                 .collect();
 
             if let Err(e) = response_sender.send(results) {
-                eprintln!("Error sending OCR results: {}", e);
+                eprintln!("Error sending OCR results: {e}");
                 return; // Exit the thread if the channel is closed
             }
         }
@@ -194,7 +198,7 @@ impl eframe::App for MyApp {
                 .ocr_request_sender
                 .send((self.selected_image_index, self.settings.clone()))
             {
-                eprintln!("Error sending OCR request: {}", e);
+                eprintln!("Error sending OCR request: {e}");
             }
 
             self.ocr_result = None;
@@ -215,7 +219,7 @@ impl eframe::App for MyApp {
                 .ocr_request_sender
                 .send((self.selected_image_index, self.settings.clone()))
             {
-                eprintln!("Error sending OCR request: {}", e);
+                eprintln!("Error sending OCR request: {e}");
             }
 
             self.ocr_result = None;
@@ -230,7 +234,7 @@ impl eframe::App for MyApp {
                 .ocr_request_sender
                 .send((self.selected_image_index, self.settings.clone()))
             {
-                eprintln!("Error sending OCR request: {}", e);
+                eprintln!("Error sending OCR request: {e}");
             }
         }
 
@@ -251,7 +255,7 @@ impl eframe::App for MyApp {
                     let size = texture.resolution_vec2();
                     ui.add(egui::Image::new(texture).fit_to_exact_size(size * 3.0));
                     if let Some(detections) = self.ocr_result.as_ref() {
-                        ui.label(format!("{:#?}", detections));
+                        ui.label(format!("{detections:#?}"));
                     } else {
                         ui.spinner();
                     }
@@ -305,7 +309,7 @@ impl eframe::App for MyApp {
                         .ocr_request_sender
                         .send((self.selected_image_index, self.settings.clone()))
                     {
-                        eprintln!("Error sending OCR request after slider change: {}", e);
+                        eprintln!("Error sending OCR request after slider change: {e}");
                     }
                     self.ocr_result = None;
                 };

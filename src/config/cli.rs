@@ -122,11 +122,17 @@ mod tests {
     }
 
     #[test]
+    fn ability_timer_rejects_keys_outside_1_to_4() {
+        assert!(parse(&["ability-timer", "0", "10"]).is_err());
+        assert!(parse(&["ability-timer", "5", "10"]).is_err());
+    }
+
+    #[test]
     fn parses_ability_timer_and_settings() {
         assert_eq!(
             parse(&["ability-timer", "4", "10"]).unwrap().command,
             Some(Command::AbilityTimer(ability_timer::Arguments {
-                ability_key_number: 4,
+                ability_key: ability_timer::AbilityKey::Four,
                 timeout: 10.0
             }))
         );

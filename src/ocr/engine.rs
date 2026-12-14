@@ -20,6 +20,7 @@ static OCR: Mutex<Option<Tesseract>> = Mutex::new(None);
 /// Guards [`register_exit_hook`], so the hook is registered only once.
 static REGISTER_EXIT_HOOK: Once = Once::new();
 
+#[expect(unsafe_code, reason = "std has no binding for libc's atexit")]
 unsafe extern "C" {
     /// libc's `atexit`: runs `callback` when the process exits.
     fn atexit(callback: extern "C" fn()) -> c_int;
@@ -41,7 +42,7 @@ fn create_tesseract() -> Result<Tesseract> {
         OcrError::Initialization(format!("Failed to create Tesseract instance: {e}"))
     })?;
     let datapath = get_tessdata_path();
-    debug!("Initializing Tesseract with datapath: {}", datapath);
+    debug!("Initializing Tesseract with datapath: {datapath}");
     ocr.init(&datapath, "eng").map_err(|e| {
         OcrError::Initialization(format!(
             "Could not initialize Tesseract with datapath '{datapath}' (is eng.traineddata installed?): {e}"
@@ -57,6 +58,7 @@ fn create_tesseract() -> Result<Tesseract> {
 /// dictionary cache, and registers that cache's destructor, only when it first recognizes
 /// something, not in `init`. One recognition of a blank image creates the cache first, so the hook
 /// registered afterwards runs before the cache's leak check.
+#[expect(unsafe_code, reason = "calls libc's atexit, see the SAFETY comment")]
 fn register_exit_hook(ocr: &Tesseract) {
     REGISTER_EXIT_HOOK.call_once(|| {
         let blank =
@@ -133,10 +135,10 @@ pub fn image_to_string(ocr: &Tesseract, image: &DynamicImage) -> Result<String> 
         3,
         3 * image.width() as i32,
     )
-    .map_err(|e| OcrError::Processing(format!("Failed to set image: {}", e)))?;
+    .map_err(|e| OcrError::Processing(format!("Failed to set image: {e}")))?;
 
     ocr.get_utf8_text()
-        .map_err(|e| OcrError::Processing(format!("Failed to get text: {}", e)).into())
+        .map_err(|e| OcrError::Processing(format!("Failed to get text: {e}")).into())
 }
 
 /// Resolution reported to Tesseract for screenshots.

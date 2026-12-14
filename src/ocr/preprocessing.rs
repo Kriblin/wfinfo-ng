@@ -20,7 +20,7 @@ const RATIO_MID_HIGH: f32 = 0.26;
 const RATIO_BOT: f32 = 0.007;
 
 /// Extracts reward box images from the screenshot.
-pub fn extract_parts(image: &DynamicImage, theme: Theme) -> Vec<DynamicImage> {
+pub fn extract_parts(image: &DynamicImage, theme: &Theme) -> Vec<DynamicImage> {
     let screen_scaling = get_screen_scaling(image.width(), image.height());
     let height = image.height() as f32;
 
@@ -29,7 +29,7 @@ pub fn extract_parts(image: &DynamicImage, theme: Theme) -> Vec<DynamicImage> {
 
     let prefilter = image.crop_imm(most_left, most_top, most_width, most_bot - most_top);
 
-    let rows = calculate_row_histogram(&prefilter, &theme);
+    let rows = calculate_row_histogram(&prefilter, theme);
     let scaling = find_best_scaling(prefilter.height(), prefilter.width(), &rows, screen_scaling);
 
     let high_scaling = if scaling < 1.0 {
@@ -70,7 +70,7 @@ pub fn extract_parts(image: &DynamicImage, theme: Theme) -> Vec<DynamicImage> {
 /// Filters the reward box image and separates it into individual item images.
 pub fn filter_and_separate_parts_from_part_box(
     image: DynamicImage,
-    theme: Theme,
+    theme: &Theme,
 ) -> Vec<DynamicImage> {
     let mut filtered = image.into_rgb8();
     let mut total_even = 0.0;

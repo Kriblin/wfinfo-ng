@@ -72,7 +72,7 @@ impl InventoryState {
         let guard = self
             .inventory
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f(&guard)
     }
 
@@ -81,7 +81,7 @@ impl InventoryState {
         let mut guard = self
             .inventory
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = guard.clone();
         let result = f(&mut guard);
         if *guard == before {
@@ -276,8 +276,7 @@ impl ScanStatus {
     pub fn log_watched(&self) -> bool {
         self.inner
             .lock()
-            .map(|inner| inner.log == LogWatch::Watching)
-            .unwrap_or(false)
+            .is_ok_and(|inner| inner.log == LogWatch::Watching)
     }
 
     /// Why the configured game log is not watched, if it failed.
@@ -313,7 +312,7 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
     let countdown = screen_age
         .filter(|age| *age < SELECTION_TIME)
         .map(|age| 1.0 - age.as_secs_f32() / SELECTION_TIME.as_secs_f32());
-    let screen_expiry = screen_age.map(|age| SCREEN_TIMEOUT - age);
+    let screen_expiry = screen_age.map(|age| SCREEN_TIMEOUT.saturating_sub(age));
     let animate = |other: Option<Duration>| {
         if countdown.is_some() {
             Some(COUNTDOWN_FRAME)
@@ -382,7 +381,7 @@ fn status_view(inner: &ScanStatusInner, now: Instant) -> StatusView {
                 next_change: if scanned_this_screen {
                     animate(screen_expiry)
                 } else {
-                    animate(Some(RESULT_HOLD - age))
+                    animate(Some(RESULT_HOLD.saturating_sub(age)))
                 },
             };
         }
@@ -437,10 +436,7 @@ impl WindowTitleState {
     }
 
     pub fn get(&self) -> String {
-        self.title
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+        self.title.lock().map_or_default(|guard| guard.clone())
     }
 
     pub fn set(&self, value: String) {
@@ -481,16 +477,13 @@ impl WindowCaptureState {
 
     /// Whether the window (or monitor) to capture was found.
     pub fn is_found(&self) -> bool {
-        self.status
-            .lock()
-            .map(|status| status.found)
-            .unwrap_or(false)
+        self.status.lock().is_ok_and(|status| status.found)
     }
 
     pub fn status_label(&self) -> String {
-        self.status
-            .lock()
-            .map(|status| {
+        self.status.lock().map_or_else(
+            |_| "Capture status unavailable".to_string(),
+            |status| {
                 if status.found {
                     if status.window_title == "Primary Monitor" {
                         "Monitor Capture attached".to_string()
@@ -500,8 +493,8 @@ impl WindowCaptureState {
                 } else {
                     format!("No Window '{}' found", status.window_title)
                 }
-            })
-            .unwrap_or_else(|_| "Capture status unavailable".to_string())
+            },
+        )
     }
 
     fn set_status(&self, found: bool, window_title: String) {

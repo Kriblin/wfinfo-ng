@@ -418,7 +418,7 @@ impl InventoryApp {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let snapshot = self.inventory.read(Inventory::clone);
-        let database = self.database.clone();
+        let database = Arc::clone(&self.database);
         let mut changes = Vec::new();
 
         egui::Panel::left("inventory-rail")

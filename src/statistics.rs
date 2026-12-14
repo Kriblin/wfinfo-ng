@@ -34,7 +34,7 @@ impl Bucket {
 
         let mut total_expectation = 0.0;
         let mut previous_probability = 0.0;
-        for item in cdf.iter() {
+        for item in &cdf {
             let cumulative_probability = item.probability.powi(n as i32);
             let just_this_probability = cumulative_probability - previous_probability;
             previous_probability = cumulative_probability;

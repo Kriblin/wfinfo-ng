@@ -10,15 +10,15 @@ pub fn normalize_string(string: &str) -> String {
 }
 
 pub fn reward_image_to_reward_names(
-    image: DynamicImage,
+    image: &DynamicImage,
     theme: Option<Theme>,
 ) -> Result<(Vec<String>, Theme)> {
     let theme = match theme {
         Some(theme) => theme,
-        None => detect_theme(&image)?,
+        None => detect_theme(image)?,
     };
 
-    let parts = extract_parts(&image, theme.clone());
+    let parts = extract_parts(image, &theme);
     debug!("Extracted {} part images", parts.len());
 
     let results = with_ocr(|ocr| {
