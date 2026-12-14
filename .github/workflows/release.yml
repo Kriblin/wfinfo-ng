@@ -15,13 +15,16 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/dependencies
       - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/dependencies-windows-gnu
       - name: Build release tarball
         run: packaging/make-release-tarball.sh "$GITHUB_REF_NAME"
+      - name: Build Windows release zip
+        run: packaging/make-release-tarball.sh --target x86_64-pc-windows-gnu "$GITHUB_REF_NAME"
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=""
           [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/*.sha256 \
             --title "wfinfo-rs $GITHUB_REF_NAME" --generate-notes $prerelease

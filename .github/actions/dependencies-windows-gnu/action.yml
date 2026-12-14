@@ -1,0 +1,10 @@
+name: "Install the MinGW-w64 cross toolchain"
+runs:
+  using: "composite"
+  steps:
+    # Used by packaging/cross-env-windows-gnu.sh to build for x86_64-pc-windows-gnu.
+    - run: |
+        sudo apt-get update -yqq
+        sudo apt-get install -yqq --no-install-recommends mingw-w64 cmake make zip
+        rustup target add x86_64-pc-windows-gnu
+      shell: bash
