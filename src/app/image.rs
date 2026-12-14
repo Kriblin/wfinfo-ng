@@ -1,5 +1,7 @@
 use std::{fs::write, path::PathBuf};
 
+use anyhow::Context;
+
 use crate::{
     capture::labels::Label,
     config::Config,
@@ -9,7 +11,13 @@ use crate::{
 use image::ImageReader;
 use indexmap::IndexMap;
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// Runs OCR on the images given as arguments and writes the detected rewards to `labels.json`
+/// (development tool). Images that cannot be read or recognised are reported and skipped.
+///
+/// # Errors
+///
+/// Returns an error if the item database cannot be loaded or `labels.json` cannot be written.
+pub fn run() -> anyhow::Result<()> {
     let mut labels = IndexMap::new();
 
     for argument in std::env::args().skip(1) {
@@ -99,11 +107,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Save the labels to a JSON file
-    let labels_json = serde_json::to_string_pretty(&labels)
-        .map_err(|e| format!("Error serializing labels to JSON: {}", e))?;
+    let labels_json =
+        serde_json::to_string_pretty(&labels).context("Error serializing labels to JSON")?;
 
-    write("labels.json", labels_json)
-        .map_err(|e| format!("Error writing labels to file: {}", e))?;
+    write("labels.json", labels_json).context("Error writing labels to file")?;
 
     Ok(())
 }

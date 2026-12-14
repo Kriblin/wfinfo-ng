@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use anyhow::Context;
+
 use crate::{
     config::Config,
     database::{Database, cache::ensure_database_files},
@@ -99,13 +101,17 @@ pub enum RelicType {
 }
 
 /// Prints the value of the relics of one tier, refined with `relic_count` relics.
-pub fn run(relic_type: RelicType, relic_count: u32) -> Result<(), Box<dyn std::error::Error>> {
-    let (prices_path, items_path) = ensure_database_files(&Config::default())
-        .map_err(|e| format!("Error updating database files: {}", e))?;
+///
+/// # Errors
+///
+/// Returns an error if the item database cannot be downloaded or loaded.
+pub fn run(relic_type: RelicType, relic_count: u32) -> anyhow::Result<()> {
+    let (prices_path, items_path) =
+        ensure_database_files(&Config::default()).context("Error updating database files")?;
 
     // Load the database
-    let database = Database::load_from_file(&prices_path, &items_path)
-        .map_err(|e| format!("Error loading database: {}", e))?;
+    let database =
+        Database::load_from_file(&prices_path, &items_path).context("Error loading database")?;
 
     let relics = match relic_type {
         RelicType::Lith => &database.relics.lith,

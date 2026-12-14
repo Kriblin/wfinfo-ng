@@ -1,4 +1,4 @@
-use std::{error::Error, fs, path::Path};
+use std::{fs, path::Path};
 
 use image::DynamicImage;
 use indexmap::IndexMap;
@@ -50,7 +50,7 @@ pub fn save_screenshot_and_label(
     image: &DynamicImage,
     theme: &Theme,
     items: &[String],
-) -> Result<(), Box<dyn Error>> {
+) -> anyhow::Result<()> {
     save_labeled_screenshot(
         Path::new("test-images"),
         "FullScreenShot",
@@ -63,10 +63,7 @@ pub fn save_screenshot_and_label(
 }
 
 /// Saves an inventory screenshot and its Snap-it result for use as test data.
-pub fn save_snapit_screenshot(
-    image: &DynamicImage,
-    result: &SnapResult,
-) -> Result<(), Box<dyn Error>> {
+pub fn save_snapit_screenshot(image: &DynamicImage, result: &SnapResult) -> anyhow::Result<()> {
     save_labeled_screenshot(
         Path::new(SNAPIT_TEST_IMAGES_DIR),
         "SnapIt",
@@ -82,7 +79,7 @@ fn save_labeled_screenshot<L: Serialize + DeserializeOwned>(
     prefix: &str,
     image: &DynamicImage,
     label: L,
-) -> Result<(), Box<dyn Error>> {
+) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
 
     let timestamp = chrono::Local::now()
@@ -98,7 +95,7 @@ fn save_labeled_screenshot<L: Serialize + DeserializeOwned>(
 pub fn update_labels<L: Serialize + DeserializeOwned>(
     labels_path: &Path,
     entries: impl IntoIterator<Item = (String, L)>,
-) -> Result<(), Box<dyn Error>> {
+) -> anyhow::Result<()> {
     let mut labels: IndexMap<String, L> = fs::read_to_string(labels_path)
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())

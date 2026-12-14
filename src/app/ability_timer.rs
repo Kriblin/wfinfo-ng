@@ -8,13 +8,19 @@ use eframe::egui::{self, Color32, Frame};
 use log::error;
 use rdev::{EventType, Key};
 
-pub fn run(arguments: Arguments) -> eframe::Result {
+/// Shows a window that turns red for `timeout` seconds after the ability key is pressed.
+///
+/// # Errors
+///
+/// Returns an error if the window cannot be created.
+pub fn run(arguments: Arguments) -> anyhow::Result<()> {
     let options = eframe::NativeOptions::default();
     eframe::run_native(
         "Warframe Ability Timer",
         options,
         Box::new(|_cc| Ok(Box::<MyApp>::new(MyApp::new(arguments)))),
-    )
+    )?;
+    Ok(())
 }
 
 /// Arguments of `wfinfo-rs ability-timer`; the help text is on [`crate::config::Command`].

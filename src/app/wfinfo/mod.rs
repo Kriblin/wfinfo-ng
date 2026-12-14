@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::{Arc, mpsc},
@@ -56,9 +55,9 @@ use env_logger::{Builder, Env};
 use log::{debug, error, info, warn};
 
 #[allow(dead_code)]
-fn benchmark() -> Result<(), Box<dyn Error>> {
+fn benchmark() -> anyhow::Result<()> {
     for _ in 0..10 {
-        let image = image::open("input3.png").map_err(Box::<dyn Error>::from)?;
+        let image = image::open("input3.png")?;
         println!("Converted");
         let (text, _theme) = reward_image_to_reward_names(image, None)?;
         println!("got names");
@@ -72,7 +71,12 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
 }
 
 /// Runs the main app with the parsed command-line arguments.
-pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
+///
+/// # Errors
+///
+/// Returns an error if the configuration is invalid, the item database cannot be loaded or the
+/// window cannot be created.
+pub fn run(args: Args) -> anyhow::Result<()> {
     // Load configuration from file
     let config_path = Config::resolve_file_path(args.config_file.as_deref())?;
 
@@ -88,7 +92,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     // Validate configuration
     if let Err(err) = config.validate() {
         eprintln!("Configuration error: {}", err);
-        return Err(err.into());
+        return Err(err);
     }
 
     // Set up logging
@@ -139,9 +143,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     info!("Ensuring database files are available");
     let (prices_path, items_path) = ensure_database_files(&config)?;
 
-    let db = Arc::new(
-        Database::load_from_file(&prices_path, &items_path).map_err(Box::<dyn Error>::from)?,
-    );
+    let db = Arc::new(Database::load_from_file(&prices_path, &items_path)?);
 
     info!("Loaded database");
 
@@ -272,8 +274,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
                 .with_snapit_receiver(snapit_receiver),
             ))
         }),
-    )
-    .map_err(|e| Box::new(e) as Box<dyn Error>)?;
+    )?;
 
     // Clean up OCR resources
     shutdown_ocr();
@@ -535,12 +536,13 @@ mod test {
     use xberg_tesseract::TesseractAPI as Tesseract;
 
     use super::*;
+    use anyhow::Context;
 
     /// Opens and decodes an image from `test-images/`.
     ///
     /// The images are stored in Git LFS. Without LFS, the files are small text pointers,
     /// which would otherwise fail with an unhelpful "Invalid PNG signature" error.
-    fn open_test_image(path: &str) -> Result<image::DynamicImage, String> {
+    fn open_test_image(path: &str) -> anyhow::Result<image::DynamicImage> {
         if std::fs::read(path)
             .map(|bytes| bytes.starts_with(b"version https://git-lfs"))
             .unwrap_or(false)
@@ -550,13 +552,13 @@ mod test {
             );
         }
         ImageReader::open(path)
-            .map_err(|e| format!("Failed to open image {path}: {e}"))?
+            .with_context(|| format!("Failed to open image {path}"))?
             .decode()
-            .map_err(|e| format!("Failed to decode image {path}: {e}"))
+            .with_context(|| format!("Failed to decode image {path}"))
     }
 
     #[test]
-    fn single_image() -> Result<(), Box<dyn Error>> {
+    fn single_image() -> anyhow::Result<()> {
         let image = open_test_image("test-images/FullScreenShot2026-02-25 22-36-26255760907.png")?;
 
         let (text, _theme) = reward_image_to_reward_names(image, None)?;
@@ -568,19 +570,19 @@ mod test {
         println!("{:#?}", items);
 
         assert_eq!(
-            items[0].ok_or("Didn't find item 0")?.drop_name,
+            items[0].context("Didn't find item 0")?.drop_name,
             "Daikyu Prime Blueprint"
         );
         assert_eq!(
-            items[1].ok_or("Didn't find item 1")?.drop_name,
+            items[1].context("Didn't find item 1")?.drop_name,
             "Forma Blueprint"
         );
         assert_eq!(
-            items[2].ok_or("Didn't find item 2")?.drop_name,
+            items[2].context("Didn't find item 2")?.drop_name,
             "Forma Blueprint"
         );
         assert_eq!(
-            items[3].ok_or("Didn't find item 3")?.drop_name,
+            items[3].context("Didn't find item 3")?.drop_name,
             "Sevagoth Prime Blueprint"
         );
 
@@ -589,10 +591,9 @@ mod test {
 
     #[test]
     #[allow(dead_code)]
-    fn wfi_images_exact() -> Result<(), Box<dyn Error>> {
+    fn wfi_images_exact() -> anyhow::Result<()> {
         let labels: IndexMap<String, Label> = serde_json::from_str(
-            &read_to_string("test-images/labels.json")
-                .map_err(|e| format!("Failed to read labels file: {}", e))?,
+            &read_to_string("test-images/labels.json").context("Failed to read labels file")?,
         )?;
 
         for (filename, label) in labels {
@@ -635,7 +636,7 @@ mod test {
     }
 
     #[test]
-    fn wfi_images_99_percent() -> Result<(), Box<dyn Error>> {
+    fn wfi_images_99_percent() -> anyhow::Result<()> {
         // Skip this dataset-heavy test when images are not present in the repo
         let has_images = std::fs::read_dir("test-images")
             .ok()
@@ -651,67 +652,64 @@ mod test {
         }
 
         let labels: BTreeMap<String, Label> = serde_json::from_str(
-            &read_to_string("test-images/labels.json")
-                .map_err(|e| format!("Failed to read labels file: {}", e))?,
+            &read_to_string("test-images/labels.json").context("Failed to read labels file")?,
         )?;
 
         let total = labels.len();
         let success_count: usize = labels
             .into_par_iter()
-            .map(
-                |(filename, label)| -> Result<usize, Box<dyn Error + Send + Sync>> {
-                    let image = open_test_image(&format!("test-images/{filename}"))?;
+            .map(|(filename, label)| -> anyhow::Result<usize> {
+                let image = open_test_image(&format!("test-images/{filename}"))?;
 
-                    let (text, _theme) = match reward_image_to_reward_names(image, None) {
-                        Ok(res) => res,
-                        Err(e) => {
-                            println!("Error processing image {}: {}", filename, e);
-                            return Ok(0);
-                        }
-                    };
-
-                    let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
-                    println!("{:#?}", text);
-
-                    let db = match Database::load_test_data() {
-                        Ok(db) => db,
-                        Err(e) => {
-                            println!("Error loading database for image {}: {}", filename, e);
-                            return Ok(0);
-                        }
-                    };
-
-                    let items: Vec<Option<&Item>> =
-                        text.iter().map(|s| db.find_item(s, None)).collect();
-                    println!("{:#?}", items);
-                    println!("{}", filename);
-
-                    let item_names: Vec<Option<String>> = items
-                        .iter()
-                        .map(|item| item.map(|item| item.drop_name.clone()))
-                        .collect();
-
-                    let expected_item_names: Vec<Option<String>> = label
-                        .items
-                        .iter()
-                        .map(|s| {
-                            let normalized = normalize_string(s);
-                            if normalized.is_empty() {
-                                None
-                            } else {
-                                db.find_item(&normalized, None)
-                                    .map(|item| item.drop_name.clone())
-                            }
-                        })
-                        .collect();
-
-                    if item_names == expected_item_names {
-                        Ok(1)
-                    } else {
-                        Ok(0)
+                let (text, _theme) = match reward_image_to_reward_names(image, None) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        println!("Error processing image {}: {}", filename, e);
+                        return Ok(0);
                     }
-                },
-            )
+                };
+
+                let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
+                println!("{:#?}", text);
+
+                let db = match Database::load_test_data() {
+                    Ok(db) => db,
+                    Err(e) => {
+                        println!("Error loading database for image {}: {}", filename, e);
+                        return Ok(0);
+                    }
+                };
+
+                let items: Vec<Option<&Item>> =
+                    text.iter().map(|s| db.find_item(s, None)).collect();
+                println!("{:#?}", items);
+                println!("{}", filename);
+
+                let item_names: Vec<Option<String>> = items
+                    .iter()
+                    .map(|item| item.map(|item| item.drop_name.clone()))
+                    .collect();
+
+                let expected_item_names: Vec<Option<String>> = label
+                    .items
+                    .iter()
+                    .map(|s| {
+                        let normalized = normalize_string(s);
+                        if normalized.is_empty() {
+                            None
+                        } else {
+                            db.find_item(&normalized, None)
+                                .map(|item| item.drop_name.clone())
+                        }
+                    })
+                    .collect();
+
+                if item_names == expected_item_names {
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            })
             .filter_map(Result::ok)
             .sum();
 
@@ -723,26 +721,26 @@ mod test {
 
     #[test]
     #[allow(dead_code)]
-    fn images() -> Result<(), Box<dyn Error>> {
+    fn images() -> anyhow::Result<()> {
         let tests = ["FullScreenShot2026-02-25 22-49-36599898510.png"];
         for i in tests {
             let image_path = format!("test-images/{}", i);
             let image = open_test_image(&image_path)?;
 
             let theme = detect_theme(&image)
-                .map_err(|e| format!("Failed to detect theme for image {}: {}", image_path, e))?;
+                .with_context(|| format!("Failed to detect theme for image {image_path}"))?;
             println!("Theme: {:?}", theme);
 
             let parts = extract_parts(&image, theme);
 
-            let ocr = Tesseract::new().map_err(|e| format!("Could not create Tesseract: {}", e))?;
+            let ocr = Tesseract::new().context("Could not create Tesseract")?;
             ocr.init(get_tessdata_path(), "eng")
-                .map_err(|e| format!("Could not initialize Tesseract: {}", e))?;
+                .context("Could not initialize Tesseract")?;
 
             for part in parts {
                 let buffer = part
                     .as_flat_samples_u8()
-                    .ok_or("Failed to get flat samples")?;
+                    .context("Failed to get flat samples")?;
 
                 ocr.set_image(
                     buffer.samples,
@@ -751,11 +749,9 @@ mod test {
                     3,
                     3 * part.width() as i32,
                 )
-                .map_err(|e| format!("Failed to set image: {}", e))?;
+                .context("Failed to set image")?;
 
-                let text = ocr
-                    .get_utf8_text()
-                    .map_err(|e| format!("Failed to get text: {}", e))?;
+                let text = ocr.get_utf8_text().context("Failed to get text")?;
                 println!("{}", text);
             }
             println!("=================");
