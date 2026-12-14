@@ -275,6 +275,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
                     db,
                     inventory,
                     auto_add,
+                    config_path,
                 )
                 .with_snapit_receiver(snapit_receiver),
             ))

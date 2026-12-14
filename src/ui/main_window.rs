@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -172,6 +173,7 @@ impl MainApp {
         database: Arc<Database>,
         inventory: InventoryState,
         auto_add: AutoAddState,
+        config_path: PathBuf,
     ) -> Self {
         let capture_mode = config.capture_mode.clone();
         let window_title_input = window_title_state.get();
@@ -195,7 +197,7 @@ impl MainApp {
             overlay_enabled: true,
             overlay_active: false,
             settings_open: Arc::new(AtomicBool::new(false)),
-            settings_app: Arc::new(Mutex::new(SettingsApp::new())),
+            settings_app: Arc::new(Mutex::new(SettingsApp::new(config_path))),
             inventory_app: Arc::new(Mutex::new(InventoryApp::new(
                 database.clone(),
                 inventory.clone(),

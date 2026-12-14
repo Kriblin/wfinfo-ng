@@ -158,7 +158,8 @@ pub struct SettingsApp {
     config_load_failed: bool,
     section: Section,
     status: Option<(Tone, String)>,
-    config_path_hint: Option<String>,
+    /// The config file this window loads and saves.
+    config_path: PathBuf,
     database_refresh_result: Option<DatabaseRefreshResult>,
     database_refresh_receiver:
         Option<mpsc::Receiver<std::result::Result<DatabaseRefreshResult, String>>>,
@@ -166,11 +167,8 @@ pub struct SettingsApp {
 }
 
 impl SettingsApp {
-    pub fn new() -> Self {
-        let config_path_hint = Config::get_config_file_path()
-            .ok()
-            .map(|path| path.display().to_string());
-        let (config, status) = match Config::load() {
+    pub fn new(config_path: PathBuf) -> Self {
+        let (config, status) = match Config::load_from_file(&config_path) {
             Ok(config) => (config, None),
             Err(err) => {
                 eprintln!("Failed to load config: {err}");
@@ -190,7 +188,7 @@ impl SettingsApp {
             config_load_failed: status.is_some(),
             section: Section::Detection,
             status,
-            config_path_hint,
+            config_path,
             database_refresh_result: database_cache_status(&config).ok(),
             database_refresh_receiver: None,
             database_refresh_in_progress: false,
@@ -270,24 +268,23 @@ impl SettingsApp {
                 }
             }
         });
-        if let Some(path) = &self.config_path_hint {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(path)
-                            .font(theme::mono(11.0))
-                            .color(palette::MUTED),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(path);
-                ui.label(
-                    egui::RichText::new("CONFIG FILE")
-                        .font(theme::display(10.0))
+        let path = self.config_path.display().to_string();
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&path)
+                        .font(theme::mono(11.0))
                         .color(palette::MUTED),
-                );
-            });
-        }
+                )
+                .truncate(),
+            )
+            .on_hover_text(&path);
+            ui.label(
+                egui::RichText::new("CONFIG FILE")
+                    .font(theme::display(10.0))
+                    .color(palette::MUTED),
+            );
+        });
     }
 
     fn draw_footer(&mut self, ui: &mut egui::Ui) {
@@ -493,7 +490,7 @@ impl SettingsApp {
     fn save_settings(&mut self) {
         let config = self.state.to_config();
         self.status = Some(match config.validate() {
-            Ok(()) => match config.save() {
+            Ok(()) => match config.save_to_file(&self.config_path) {
                 Ok(()) => {
                     self.saved = self.state.clone();
                     self.config_load_failed = false;
@@ -587,12 +584,6 @@ impl SettingsApp {
 
     fn refresh_database_cache_status(&mut self) {
         self.database_refresh_result = database_cache_status(&self.state.to_config()).ok();
-    }
-}
-
-impl Default for SettingsApp {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

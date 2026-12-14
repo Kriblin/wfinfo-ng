@@ -180,12 +180,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Load configuration from the default config file path
-    pub fn load() -> Result<Self> {
-        let config_path = Self::get_config_file_path()?;
-        Self::load_from_file(&config_path)
-    }
-
     /// Load configuration from the specified file path
     pub fn load_from_file(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -208,12 +202,6 @@ impl Config {
             .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
 
         Ok(config)
-    }
-
-    /// Save configuration to the default config file path
-    pub fn save(&self) -> Result<()> {
-        let config_path = Self::get_config_file_path()?;
-        self.save_to_file(&config_path)
     }
 
     /// Save configuration to the specified file path
