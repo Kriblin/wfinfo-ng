@@ -54,8 +54,6 @@ anyhow = "1.0"
 clap = { version = "4.6.10", features = ["derive"] }
 eframe = "0.38.0"
 global-hotkey = "0.11.0"
-# Already used by eframe; named here only to select its X11 backend (see `app::wfinfo`).
-winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 # Only PNG (captures, test images) and JPEG (tools) are read; the other codecs, including an AV1
 # encoder, are not built.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "rayon"] }
@@ -78,6 +76,10 @@ log = "0.4"
 env_logger = "0.11"
 reqwest = { version = "0.13", features = ["blocking"] }
 dirs = "7.0"
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+# Already used by eframe; named here only to select its X11 backend (see `app::wfinfo`).
+winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 
 [dev-dependencies]
 approx = "0.7.0"
