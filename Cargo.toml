@@ -1,6 +1,6 @@
 [package]
 name = "wfinfo-rs"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 # The oldest Rust the locked dependencies build with (xberg-tesseract 1.5 needs 1.99).
 rust-version = "1.99"
