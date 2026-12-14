@@ -170,7 +170,9 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         warn!("No game log file path specified, automatic detection disabled");
     }
 
-    hotkey_watcher(
+    // Created here, on the thread that runs the event loop below, which delivers the presses
+    // on Windows. Kept until the loop ends.
+    let _hotkeys = hotkey_watcher(
         vec![
             (config.hotkey.parse()?, CaptureTrigger::Manual),
             (config.snapit_hotkey.parse()?, CaptureTrigger::SnapIt),
