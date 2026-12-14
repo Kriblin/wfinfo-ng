@@ -39,7 +39,7 @@ use crate::{
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
     inventory::{Inventory, inventory_path},
-    ocr::{init_ocr, normalize_string, reward_image_to_reward_names, shutdown_ocr},
+    ocr::{init_ocr, shutdown_ocr},
     snapit::snap,
     ui::{
         auto_add::{AutoAddState, RewardScreen},
@@ -53,22 +53,6 @@ use crate::{
 };
 use env_logger::{Builder, Env};
 use log::{debug, error, info, warn};
-
-#[allow(dead_code)]
-fn benchmark() -> anyhow::Result<()> {
-    for _ in 0..10 {
-        let image = image::open("input3.png")?;
-        println!("Converted");
-        let (text, _theme) = reward_image_to_reward_names(&image, None)?;
-        println!("got names");
-        let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
-        println!("{text:#?}");
-    }
-
-    // Clean up OCR resources
-    shutdown_ocr();
-    Ok(())
-}
 
 /// Runs the main app with the parsed command-line arguments.
 ///
@@ -204,12 +188,16 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
             crate::ui::theme::install(&cc.egui_ctx);
             scan_status.attach(cc.egui_ctx.clone());
             auto_add.attach(cc.egui_ctx.clone());
-            let auto_add_thread = auto_add.clone();
             let scan_status_thread = scan_status.clone();
-            let window_title_thread = window_title_state.clone();
-            let window_capture_thread = window_capture_state.clone();
-            let db_thread = Arc::clone(&db);
-            let config_thread = config_clone.clone();
+            let worker = ScanWorker {
+                config: config_clone.clone(),
+                window_title: window_title_state.clone(),
+                window_capture: window_capture_state.clone(),
+                database: Arc::clone(&db),
+                screen_state,
+                reward_sender,
+                auto_add: auto_add.clone(),
+            };
 
             thread::spawn(move || {
                 while let Ok(trigger) = event_receiver.recv() {
@@ -225,24 +213,14 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
                         if trigger == CaptureTrigger::SnapIt {
                             run_snapit(
-                                &config_thread,
-                                &window_title_thread.get(),
-                                &window_capture_thread,
-                                &db_thread,
+                                &worker.config,
+                                &worker.window_title.get(),
+                                &worker.window_capture,
+                                &worker.database,
                                 &snapit_sender,
                             )
                         } else {
-                            run_reward_scan(
-                                trigger,
-                                kind,
-                                &config_thread,
-                                &window_title_thread,
-                                &window_capture_thread,
-                                &db_thread,
-                                &screen_state,
-                                &reward_sender,
-                                &auto_add_thread,
-                            )
+                            worker.scan_rewards(trigger, kind)
                         }
                     }))
                     .unwrap_or_else(|payload| {
@@ -326,28 +304,41 @@ fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     None
 }
 
-/// Captures the reward screen and recognises its rewards, retrying an automatic capture that
-/// finds none while the screen is still open.
-#[allow(clippy::too_many_arguments)]
-fn run_reward_scan(
-    trigger: CaptureTrigger,
-    kind: ScanKind,
-    config: &Config,
-    window_title: &WindowTitleState,
-    window_capture: &WindowCaptureState,
-    database: &Database,
-    screen_state: &RewardScreenState,
-    reward_sender: &mpsc::Sender<RewardScan>,
-    auto_add: &AutoAddState,
-) -> ScanOutcome {
-    let outcome;
+/// What the scan thread needs to capture and recognise a reward screen.
+struct ScanWorker {
+    config: Config,
+    window_title: WindowTitleState,
+    window_capture: WindowCaptureState,
+    database: Arc<Database>,
+    screen_state: RewardScreenState,
+    reward_sender: mpsc::Sender<RewardScan>,
+    auto_add: AutoAddState,
+}
 
-    let mut retries_done = 0;
-    loop {
-        info!("Capturing from trigger: {trigger:?} kind: {kind:?}");
-        let current_title = window_title.get();
-        let (image, origin) =
-            match capture_image_with_origin(&config.capture_mode, &current_title, window_capture) {
+impl ScanWorker {
+    /// Captures the reward screen and recognises its rewards, retrying an automatic capture that
+    /// finds none while the screen is still open.
+    fn scan_rewards(&self, trigger: CaptureTrigger, kind: ScanKind) -> ScanOutcome {
+        let Self {
+            config,
+            window_title,
+            window_capture,
+            database,
+            screen_state,
+            reward_sender,
+            auto_add,
+        } = self;
+        let outcome;
+
+        let mut retries_done = 0;
+        loop {
+            info!("Capturing from trigger: {trigger:?} kind: {kind:?}");
+            let current_title = window_title.get();
+            let (image, origin) = match capture_image_with_origin(
+                &config.capture_mode,
+                &current_title,
+                window_capture,
+            ) {
                 Ok(capture) => capture,
                 Err(err) => {
                     // Not finding the window will not fix itself within a retry.
@@ -357,51 +348,52 @@ fn run_reward_scan(
                 }
             };
 
-        let result = run_detection(&image, database);
-        let rewards_found = matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
-        if should_retry(trigger, rewards_found, screen_state.is_open(), retries_done) {
-            retries_done += 1;
-            info!(
-                "No rewards found, retrying in {} ms ({retries_done}/{MAX_RETRIES})",
-                RETRY_DELAY.as_millis()
-            );
-            sleep(RETRY_DELAY);
-            continue;
+            let result = run_detection(&image, database);
+            let rewards_found = matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
+            if should_retry(trigger, rewards_found, screen_state.is_open(), retries_done) {
+                retries_done += 1;
+                info!(
+                    "No rewards found, retrying in {} ms ({retries_done}/{MAX_RETRIES})",
+                    RETRY_DELAY.as_millis()
+                );
+                sleep(RETRY_DELAY);
+                continue;
+            }
+
+            match result {
+                Ok((rewards, theme, raw_text)) => {
+                    outcome = if rewards.is_empty() {
+                        ScanOutcome::Empty
+                    } else {
+                        ScanOutcome::Found(rewards.len())
+                    };
+                    if config.save_screenshots
+                        && let Err(e) = save_screenshot_and_label(&image, &theme, &raw_text)
+                    {
+                        error!("Failed to save screenshot: {e}");
+                    }
+                    let screen = RewardScreen {
+                        origin,
+                        width: image.width(),
+                        height: image.height(),
+                        // One OCR text per card, recognised or not.
+                        slot_count: raw_text.len(),
+                    };
+                    auto_add.record(rewards.clone(), screen, Instant::now());
+                    if let Err(e) = reward_sender.send(RewardScan { rewards }) {
+                        error!("Failed to send rewards to UI: {e}");
+                    }
+                }
+                Err(e) => {
+                    error!("Error during detection: {e}");
+                    outcome = ScanOutcome::Failed(e.to_string());
+                }
+            }
+            break;
         }
 
-        match result {
-            Ok((rewards, theme, raw_text)) => {
-                outcome = if rewards.is_empty() {
-                    ScanOutcome::Empty
-                } else {
-                    ScanOutcome::Found(rewards.len())
-                };
-                if config.save_screenshots
-                    && let Err(e) = save_screenshot_and_label(&image, &theme, &raw_text)
-                {
-                    error!("Failed to save screenshot: {e}");
-                }
-                let screen = RewardScreen {
-                    origin,
-                    width: image.width(),
-                    height: image.height(),
-                    // One OCR text per card, recognised or not.
-                    slot_count: raw_text.len(),
-                };
-                auto_add.record(rewards.clone(), screen, Instant::now());
-                if let Err(e) = reward_sender.send(RewardScan { rewards }) {
-                    error!("Failed to send rewards to UI: {e}");
-                }
-            }
-            Err(e) => {
-                error!("Error during detection: {e}");
-                outcome = ScanOutcome::Failed(e.to_string());
-            }
-        }
-        break;
+        outcome
     }
-
-    outcome
 }
 
 /// Captures the inventory screen, runs Snap-it and sends the result to the UI.
@@ -538,6 +530,8 @@ mod test {
     use super::*;
     use anyhow::Context;
 
+    use crate::ocr::{normalize_string, reward_image_to_reward_names};
+
     /// Opens and decodes an image from `test-images/`.
     ///
     /// The images are stored in Git LFS. Without LFS, the files are small text pointers,
@@ -587,7 +581,6 @@ mod test {
     }
 
     #[test]
-    #[allow(dead_code)]
     fn wfi_images_exact() -> anyhow::Result<()> {
         let labels: IndexMap<String, Label> = serde_json::from_str(
             &read_to_string("test-images/labels.json").context("Failed to read labels file")?,
@@ -711,7 +704,6 @@ mod test {
     }
 
     #[test]
-    #[allow(dead_code)]
     fn images() -> anyhow::Result<()> {
         let tests = ["FullScreenShot2026-02-25 22-49-36599898510.png"];
         for i in tests {

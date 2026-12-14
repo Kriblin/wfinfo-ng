@@ -163,7 +163,10 @@ impl<A: Send + 'static> ToolWindow<A> {
 }
 
 impl MainApp {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the app takes ownership of each part it runs; a struct would repeat its fields"
+    )]
     pub fn new(
         reward_receiver: mpsc::Receiver<RewardScan>,
         scan: ScanStatus,

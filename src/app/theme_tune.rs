@@ -41,14 +41,14 @@ struct MyApp {
 
     ocr_request_sender: Sender<(usize, HslRange<f32>)>,
     ocr_response_receiver: Receiver<Vec<(String, String)>>,
-    ocr_result: Option<Vec<(String, String)>>,
+    ocr_result: Option<OcrResponse>,
 
     settings: HslRange<f32>,
 }
 
 impl Default for MyApp {
     fn default() -> Self {
-        let original_images = std::env::args()
+        let original_images: Vec<DynamicImage> = std::env::args()
             .skip(1)
             .filter_map(|name| match ImageReader::open(&name) {
                 Ok(reader) => match reader.decode() {
@@ -84,13 +84,12 @@ impl Default for MyApp {
     }
 }
 
-#[allow(clippy::type_complexity)]
-fn spawn_ocr_thread(
-    images: &Vec<DynamicImage>,
-) -> (
-    Sender<(usize, HslRange<f32>)>,
-    Receiver<Vec<(String, String)>>,
-) {
+/// A request to run OCR on image `.0` with the theme color range `.1`.
+type OcrRequest = (usize, HslRange<f32>);
+/// The OCR text and the matched item name of each reward of a request.
+type OcrResponse = Vec<(String, String)>;
+
+fn spawn_ocr_thread(images: &[DynamicImage]) -> (Sender<OcrRequest>, Receiver<OcrResponse>) {
     let (request_sender, request_receiver): (Sender<_>, Receiver<_>) = channel();
     let (response_sender, response_receiver) = channel();
     let images = images.to_owned();
