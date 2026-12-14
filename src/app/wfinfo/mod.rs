@@ -74,10 +74,7 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
 /// Runs the main app with the parsed command-line arguments.
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     // Load configuration from file
-    let config_path = match &args.config_file {
-        Some(path) => path.clone(),
-        None => Config::get_config_file_path()?,
-    };
+    let config_path = Config::resolve_file_path(args.config_file.as_deref())?;
 
     let mut config = Config::load_from_file(&config_path).unwrap_or_else(|err| {
         eprintln!("Error loading config file: {}", err);
@@ -278,6 +275,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
                     db,
                     inventory,
                     auto_add,
+                    config_path,
                 )
                 .with_snapit_receiver(snapit_receiver),
             ))

@@ -236,4 +236,25 @@ mod test {
             )
         }
     }
+
+    #[test]
+    fn relic_with_an_unpriced_reward_keeps_the_value_of_the_others() {
+        let database = Database::load_test_data().expect("Failed to load database");
+        let mut relic = database
+            .relics
+            .lith
+            .values()
+            .find(|relic| database.shared_relic_value(relic, Refinement::Radiant, 4) > 0.0)
+            .expect("test data has a valued relic")
+            .clone();
+        relic.common1 = "Unpriced Prime Part".to_string();
+
+        let value = database.shared_relic_value(&relic, Refinement::Radiant, 4);
+        assert!(value > 0.0);
+        assert_relative_eq!(
+            value,
+            database.shared_relic_value_bruteforce(&relic, Refinement::Radiant, 4),
+            epsilon = 0.01
+        );
+    }
 }

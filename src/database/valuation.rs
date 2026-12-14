@@ -1,7 +1,6 @@
-use log::error;
+use log::warn;
 
 use crate::{
-    error::Result,
     models::item::{Refinement, Relic},
     statistics::{self, Bucket},
 };
@@ -9,20 +8,29 @@ use crate::{
 use super::Database;
 
 impl Database {
-    fn relic_to_bucket(&self, relic: &Relic, refinement: Refinement) -> Result<Bucket> {
+    /// The rewards of a relic as a value distribution. A reward without a price counts as worth
+    /// nothing, so one missing price lowers the relic's value instead of zeroing all of it.
+    fn relic_to_bucket(&self, relic: &Relic, refinement: Refinement) -> Bucket {
         let items = relic
             .rewards()
             .into_iter()
-            .map(|(name, reward_type)| {
-                let item = self.find_item_exact(name)?;
-                Ok(statistics::Item {
-                    value: item.platinum,
-                    probability: refinement.chance(reward_type),
-                })
+            .map(|(name, reward_type)| statistics::Item {
+                value: self.reward_platinum(name),
+                probability: refinement.chance(reward_type),
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect();
 
-        Ok(Bucket::new(items))
+        Bucket::new(items)
+    }
+
+    fn reward_platinum(&self, name: &str) -> f32 {
+        match self.find_item_exact(name) {
+            Ok(item) => item.platinum,
+            Err(err) => {
+                warn!("Failed to find item {name}: {err}");
+                0.0
+            }
+        }
     }
 
     pub fn shared_relic_value(
@@ -31,13 +39,8 @@ impl Database {
         refinement: Refinement,
         number_of_relics: u32,
     ) -> f32 {
-        match self.relic_to_bucket(relic, refinement) {
-            Ok(bucket) => bucket.expectation_of_best_of_n(number_of_relics),
-            Err(err) => {
-                error!("Error calculating relic value: {err}");
-                0.0
-            }
-        }
+        self.relic_to_bucket(relic, refinement)
+            .expectation_of_best_of_n(number_of_relics)
     }
 
     /// Exact value of the best of four relics by enumerating every outcome; the reference
@@ -52,16 +55,7 @@ impl Database {
         let rewards: Vec<_> = relic
             .rewards()
             .into_iter()
-            .map(|(name, reward_type)| {
-                let platinum = match self.find_item_exact(name) {
-                    Ok(item) => item.platinum,
-                    Err(err) => {
-                        log::warn!("Failed to find item {name}: {err}");
-                        0.0
-                    }
-                };
-                (platinum, refinement.chance(reward_type))
-            })
+            .map(|(name, reward_type)| (self.reward_platinum(name), refinement.chance(reward_type)))
             .collect();
 
         let mut value = 0.0;
