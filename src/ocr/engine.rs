@@ -1,4 +1,9 @@
-use std::{env, path::Path, sync::Mutex};
+use std::{
+    env,
+    ffi::c_int,
+    path::Path,
+    sync::{Mutex, Once},
+};
 
 use image::{DynamicImage, GrayImage};
 use log::debug;
@@ -12,6 +17,25 @@ use crate::error::{OcrError, Result};
 /// panicking, and initialization is retried on the next call.
 static OCR: Mutex<Option<Tesseract>> = Mutex::new(None);
 
+/// Guards [`register_exit_hook`], so the hook is registered only once.
+static REGISTER_EXIT_HOOK: Once = Once::new();
+
+unsafe extern "C" {
+    /// libc's `atexit`: runs `callback` when the process exits.
+    fn atexit(callback: extern "C" fn()) -> c_int;
+}
+
+/// Drops the shared instance before libtesseract's own exit-time cache check runs.
+///
+/// That check warns "WARNING! LEAK!" for every dictionary a live instance still holds. Statics
+/// are never dropped, so tests and the dev tools, which never call [`shutdown_ocr`], hit it.
+/// `try_lock` keeps exit from blocking on a thread that still holds the lock.
+extern "C" fn release_ocr_at_exit() {
+    if let Ok(mut guard) = OCR.try_lock() {
+        guard.take();
+    }
+}
+
 fn create_tesseract() -> Result<Tesseract> {
     let ocr = Tesseract::new().map_err(|e| {
         OcrError::Initialization(format!("Failed to create Tesseract instance: {e}"))
@@ -23,7 +47,29 @@ fn create_tesseract() -> Result<Tesseract> {
             "Could not initialize Tesseract with datapath '{datapath}' (is eng.traineddata installed?): {e}"
         ))
     })?;
+    register_exit_hook(&ocr);
     Ok(ocr)
+}
+
+/// Registers [`release_ocr_at_exit`] once, after libtesseract has set up its exit-time cleanup.
+///
+/// Exit handlers run in reverse order of registration. libtesseract creates its global
+/// dictionary cache, and registers that cache's destructor, only when it first recognizes
+/// something, not in `init`. One recognition of a blank image creates the cache first, so the hook
+/// registered afterwards runs before the cache's leak check.
+fn register_exit_hook(ocr: &Tesseract) {
+    REGISTER_EXIT_HOOK.call_once(|| {
+        let blank =
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([255; 3])));
+        if let Err(e) = image_to_string(ocr, &blank) {
+            debug!("Tesseract warm-up failed: {e}");
+        }
+        // SAFETY: `atexit` only stores the pointer to a plain `extern "C" fn` without arguments,
+        // which lives for the whole program.
+        if unsafe { atexit(release_ocr_at_exit) } != 0 {
+            debug!("Could not register the Tesseract exit hook");
+        }
+    });
 }
 
 /// Runs `f` with the shared Tesseract instance, initializing it if necessary.
