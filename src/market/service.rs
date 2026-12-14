@@ -11,7 +11,7 @@ use std::{
 };
 
 use eframe::egui;
-use log::warn;
+use log::{error, warn};
 
 use crate::config::MarketPlatform;
 
@@ -253,9 +253,11 @@ pub struct MarketHandle {
 }
 
 impl MarketHandle {
-    /// Starts the worker thread. Nothing is requested until the first command.
-    /// Starts the worker. Prices and orders are those of `platform`, plus crossplay orders from
-    /// other platforms with `crossplay`.
+    /// Starts the worker thread. Nothing is requested until the first command. Prices and orders
+    /// are those of `platform`, plus crossplay orders from other platforms with `crossplay`.
+    ///
+    /// If the thread cannot be started, the handle reports that in its status message; commands
+    /// then fail the same way as after the worker stopped.
     pub fn spawn(platform: MarketPlatform, crossplay: bool) -> Self {
         let (sender, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(MarketState::default()));
@@ -266,10 +268,16 @@ impl MarketHandle {
             platform,
             crossplay,
         };
-        thread::Builder::new()
+        // On failure the closure, and with it the receiver, is dropped, so `send` reports it.
+        if let Err(err) = thread::Builder::new()
             .name("warframe-market".to_string())
             .spawn(move || worker.run(receiver))
-            .expect("failed to start the warframe.market worker thread");
+        {
+            error!("Failed to start the warframe.market worker thread: {err}");
+            lock(&state).message = Some(StatusMessage::error(format!(
+                "Could not start the warframe.market worker: {err}"
+            )));
+        }
         Self {
             sender,
             state,

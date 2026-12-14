@@ -5,6 +5,7 @@ use std::{
 };
 
 use eframe::egui::{self, Color32, Frame};
+use log::error;
 use rdev::{EventType, Key};
 
 pub fn run(arguments: Arguments) -> eframe::Result {
@@ -20,9 +21,34 @@ pub fn run(arguments: Arguments) -> eframe::Result {
 #[derive(clap::Args, Debug, Clone, PartialEq)]
 pub struct Arguments {
     /// Which ability key to look out for
-    pub ability_key_number: u8,
+    #[arg(value_enum)]
+    pub ability_key: AbilityKey,
     /// Minimum time between ability uses without angering Simaris
     pub timeout: f32,
+}
+
+/// The ability keys 1–4; clap rejects any other value.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbilityKey {
+    #[value(name = "1")]
+    One,
+    #[value(name = "2")]
+    Two,
+    #[value(name = "3")]
+    Three,
+    #[value(name = "4")]
+    Four,
+}
+
+impl AbilityKey {
+    fn key(self) -> Key {
+        match self {
+            Self::One => Key::Num1,
+            Self::Two => Key::Num2,
+            Self::Three => Key::Num3,
+            Self::Four => Key::Num4,
+        }
+    }
 }
 
 struct MyApp {
@@ -37,22 +63,18 @@ struct MyApp {
 
 impl MyApp {
     fn new(arguments: Arguments) -> Self {
-        let key = match arguments.ability_key_number {
-            1 => Key::Num1,
-            2 => Key::Num2,
-            3 => Key::Num3,
-            4 => Key::Num4,
-            x => panic!("Unexpected ability key: {x}, try 1-4"),
-        };
-
         let (event_sender, event_receiver) = mpsc::channel();
         let listener = thread::spawn(move || {
-            rdev::listen(move |event| event_sender.send(event).expect("failed to send event"))
-                .expect("failed to set up listener");
+            // A failed send only means the window, and with it the receiver, is gone.
+            if let Err(err) = rdev::listen(move |event| {
+                let _ = event_sender.send(event);
+            }) {
+                error!("Could not listen for key presses: {err:?}");
+            }
         });
 
         Self {
-            key,
+            key: arguments.ability_key.key(),
             timeout: Duration::from_secs_f32(arguments.timeout),
             last_activated: Default::default(),
             event_receiver,
