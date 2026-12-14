@@ -287,7 +287,10 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 /// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
 /// `WFINFO_RS_BACKEND=wayland` keeps the default backend.
 #[cfg_attr(
-    not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))),
+    not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )),
     allow(dead_code)
 )]
 fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
@@ -295,7 +298,10 @@ fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
 }
 
 /// The event-loop hook that selects winit's X11 backend, when it should (see `prefer_x11_backend`).
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     let use_x11 = prefer_x11_backend(
         std::env::var_os("DISPLAY").is_some(),
@@ -311,7 +317,10 @@ fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
 }
 
 /// X11 exists only on Linux and the BSDs; elsewhere the UI uses winit's default backend.
-#[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+)))]
 fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     None
 }
