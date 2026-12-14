@@ -33,9 +33,8 @@ pub const HISTORY_DAYS: usize = 7;
 pub enum SignInStatus {
     #[default]
     SignedOut,
-    SignedIn {
-        ingame_name: Option<String>,
-    },
+    #[expect(dead_code, reason = "set once warframe.market opens OAuth sign-in")]
+    SignedIn { ingame_name: Option<String> },
 }
 
 /// Data of one item fetched in the background.

@@ -47,14 +47,6 @@ impl Default for CaptureOrigin {
     }
 }
 
-pub fn capture_image(
-    mode: &CaptureMode,
-    window_title: &str,
-    capture_state: &WindowCaptureState,
-) -> Result<DynamicImage, String> {
-    capture_image_with_origin(mode, window_title, capture_state).map(|(image, _)| image)
-}
-
 /// Captures the game and also returns where the capture is on the screen.
 pub fn capture_image_with_origin(
     mode: &CaptureMode,

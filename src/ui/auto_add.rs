@@ -199,6 +199,7 @@ impl AutoAddState {
         self.read(|inner| inner.entries.len())
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

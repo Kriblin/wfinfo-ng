@@ -80,7 +80,6 @@ pub enum RewardType {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Relic {
-    pub vaulted: bool,
     pub rare1: String,
     pub uncommon1: String,
     pub uncommon2: String,
@@ -116,7 +115,6 @@ pub struct Relics {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct FilteredItems {
-    pub errors: Vec<String>,
     pub relics: Relics,
     pub eqmt: HashMap<String, EquipmentItem>,
     pub ignored_items: HashMap<String, DucatItem>,

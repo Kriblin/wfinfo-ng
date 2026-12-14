@@ -363,7 +363,7 @@ fn run_reward_scan(
                     slot_count: raw_text.len(),
                 };
                 auto_add.record(rewards.clone(), screen, Instant::now());
-                if let Err(e) = reward_sender.send(RewardScan { rewards, screen }) {
+                if let Err(e) = reward_sender.send(RewardScan { rewards }) {
                     error!("Failed to send rewards to UI: {}", e);
                 }
             }
