@@ -63,8 +63,8 @@ pub enum Command {
         /// Relic tier, or `tracedump` for the best use of Void Traces
         #[arg(value_enum)]
         relic_type: RelicType,
-        /// Number of relics in the refinement
-        #[arg(default_value_t = 4)]
+        /// Number of relics in the refinement, from 1 (solo) to 4 (full squad)
+        #[arg(default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=4))]
         count: u32,
     },
     /// Keep track of ESO ability timeouts
@@ -117,6 +117,8 @@ mod tests {
         );
         assert!(parse(&["relics", "requiem"]).is_err());
         assert!(parse(&["relics"]).is_err());
+        assert!(parse(&["relics", "neo", "0"]).is_err());
+        assert!(parse(&["relics", "neo", "5"]).is_err());
     }
 
     #[test]

@@ -634,11 +634,12 @@ impl eframe::App for MainApp {
         }
 
         if let Some(since) = self.snapit_overlay_since {
-            if since.elapsed() >= SNAPIT_OVERLAY_TIMEOUT {
+            let elapsed = since.elapsed();
+            if elapsed >= SNAPIT_OVERLAY_TIMEOUT {
                 self.snapit_overlay_since = None;
                 ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(SNAPIT_OVERLAY_TIMEOUT - since.elapsed());
+                ctx.request_repaint_after(SNAPIT_OVERLAY_TIMEOUT - elapsed);
             }
         }
 
@@ -666,12 +667,13 @@ impl eframe::App for MainApp {
             && let Some(last_update) = self.overlay_state.last_update
         {
             let timeout = Duration::from_secs(10);
-            if last_update.elapsed() >= timeout {
+            let elapsed = last_update.elapsed();
+            if elapsed >= timeout {
                 self.overlay_state.rewards.clear();
                 self.overlay_active = false;
                 ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(timeout - last_update.elapsed());
+                ctx.request_repaint_after(timeout - elapsed);
             }
         }
     }

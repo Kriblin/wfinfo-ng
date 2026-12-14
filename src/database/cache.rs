@@ -125,7 +125,12 @@ fn refresh_cached_url(
     destination: &Path,
     fetcher: impl Fn(&str, Option<&str>) -> Result<FetchResponse>,
 ) -> Result<CachedFileRefreshResult> {
-    let existing_etag = read_etag(destination)?;
+    // A stored ETag only describes a usable file: without one, a 304 would leave no data.
+    let existing_etag = if is_valid_json_file(destination) {
+        read_etag(destination)?
+    } else {
+        None
+    };
     let response = fetcher(url, existing_etag.as_deref())
         .with_context(|| format!("Failed to download {url}"))?;
 
@@ -675,6 +680,40 @@ mod tests {
 
         assert!(error.to_string().contains("304 Not Modified"));
         assert!(!config.prices_file_path.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn missing_local_file_with_leftover_etag_downloads_without_if_none_match() {
+        let dir = unique_temp_dir();
+        let config = Config {
+            prices_file_path: Some(dir.join(PRICES_FILE_NAME)),
+            items_file_path: Some(dir.join(FILTERED_ITEMS_FILE_NAME)),
+            ..Config::default()
+        };
+        let prices_path = config.prices_file_path.clone().unwrap();
+        let items_path = config.items_file_path.clone().unwrap();
+        fs::write(etag_path(&prices_path), "\"prices-v1\"").unwrap();
+        fs::write(&items_path, "not json").unwrap();
+        fs::write(etag_path(&items_path), "\"items-v1\"").unwrap();
+
+        let result = refresh_database_files_with_fetcher(&config, |url, etag| {
+            assert!(etag.is_none(), "sent If-None-Match {etag:?} for {url}");
+            Ok(FetchResponse {
+                status: 200,
+                etag: Some("\"v2\"".to_string()),
+                body: Some("[]".to_string()),
+            })
+        })
+        .unwrap();
+
+        assert_eq!(result.prices.state, CacheRefreshState::Updated);
+        assert_eq!(result.items.state, CacheRefreshState::Updated);
+        assert!(is_valid_json_file(&prices_path));
+        assert!(is_valid_json_file(&items_path));
+        assert_eq!(
+            fs::read_to_string(etag_path(&items_path)).unwrap(),
+            "\"v2\""
+        );
     }
 
     #[test]
