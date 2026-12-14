@@ -3,6 +3,7 @@
 #   dist/wfinfo-rs-<version>-x86_64-linux.tar.gz (+ .sha256), or with
 #   --target x86_64-pc-windows-gnu (cross-compiled with MinGW-w64, see cross-env-windows-gnu.sh)
 #   dist/wfinfo-rs-<version>-x86_64-windows.zip (+ .sha256)
+# or, experimental, --target x86_64-pc-windows-msvc (cargo-xwin) for ...-x86_64-windows-msvc.zip.
 # Usage: packaging/make-release-tarball.sh [--target <triple>] [expected-version]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -36,6 +37,17 @@ case "$target" in
     out_dir="${CARGO_TARGET_DIR:-target}/${target}/release"
     exe_suffix=".exe"
     strip_cmd=(x86_64-w64-mingw32-strip)
+    ;;
+  x86_64-pc-windows-msvc)
+    # Experimental: needs cargo-xwin, which downloads the MSVC CRT and Windows SDK, and clang-cl.
+    # Tesseract is built against the DLL CRT (/MD), so the .exe needs the Visual C++
+    # Redistributable on the target machine; the MinGW zip does not.
+    cargo xwin build "${build_args[@]}" --target "$target"
+    name="wfinfo-rs-${version}-x86_64-windows-msvc"
+    out_dir="${CARGO_TARGET_DIR:-target}/${target}/release"
+    exe_suffix=".exe"
+    # The release profile already strips the binary; its debug info is in a separate PDB.
+    strip_cmd=(true)
     ;;
   *)
     echo "error: unsupported target ${target}" >&2
