@@ -26,6 +26,13 @@ cache:
     - apt-get update -yqq
     - apt-get install -yqq --no-install-recommends libclang-dev build-essential libtesseract-dev tesseract-ocr-eng xorg-dev libwayland-dev libwayland-egl1 libegl1-mesa-dev cmake libpipewire-0.3-dev libgbm-dev jq
 
+# MinGW-w64 toolchain for cross-compiling to Windows (see packaging/cross-env-windows-gnu.sh).
+.windows-gnu-deps:
+  before_script:
+    - apt-get update -yqq
+    - apt-get install -yqq --no-install-recommends mingw-w64 cmake make zip
+    - rustup target add x86_64-pc-windows-gnu
+
 format:
   stage: formatting
   before_script:
@@ -41,6 +48,16 @@ clippy:
   script:
     - rustup component add clippy
     - cargo clippy --all-targets --features dev-tools -- -D warnings
+
+# Catches code that only builds on Linux; the build scripts (Tesseract) run for the target too.
+clippy-windows:
+  stage: testing
+  extends: .windows-gnu-deps
+  needs:
+    - format
+  script:
+    - rustup component add clippy
+    - packaging/cross-env-windows-gnu.sh cargo clippy --target x86_64-pc-windows-gnu --all-targets --features dev-tools -- -D warnings
 
 test:
   stage: testing
@@ -99,12 +116,32 @@ release-tarball:
       - dist/*.tar.gz
       - dist/*.sha256
 
+release-zip-windows:
+  stage: release
+  extends:
+    - .windows-gnu-deps
+    - .release-tag
+  needs:
+    - clippy-windows
+    - test
+  script:
+    - packaging/make-release-tarball.sh --target x86_64-pc-windows-gnu "$CI_COMMIT_TAG"
+    - export VERSION="${CI_COMMIT_TAG#v}" NAME="wfinfo-rs-${CI_COMMIT_TAG#v}-x86_64-windows.zip"
+    - export PKG_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/wfinfo-rs/${VERSION}"
+    - 'curl --fail --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "dist/$NAME" "$PKG_URL/$NAME"'
+    - 'curl --fail --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "dist/$NAME.sha256" "$PKG_URL/$NAME.sha256"'
+  artifacts:
+    paths:
+      - dist/*.zip
+      - dist/*.sha256
+
 release:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
   extends: .release-tag
   needs:
     - release-tarball
+    - release-zip-windows
   script:
     - echo "Creating release $CI_COMMIT_TAG"
     # The release step passes the description through a shell command, where characters such
@@ -121,6 +158,12 @@ release:
           link_type: package
         - name: "wfinfo-rs-${VERSION}-x86_64-linux.tar.gz.sha256"
           url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/wfinfo-rs/${VERSION}/wfinfo-rs-${VERSION}-x86_64-linux.tar.gz.sha256"
+          link_type: other
+        - name: "wfinfo-rs-${VERSION}-x86_64-windows.zip"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/wfinfo-rs/${VERSION}/wfinfo-rs-${VERSION}-x86_64-windows.zip"
+          link_type: package
+        - name: "wfinfo-rs-${VERSION}-x86_64-windows.zip.sha256"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/wfinfo-rs/${VERSION}/wfinfo-rs-${VERSION}-x86_64-windows.zip.sha256"
           link_type: other
 
 # Push the updated PKGBUILDs to the AUR; stable tags only. Needs the protected, masked variable

@@ -26,14 +26,14 @@ case "$target" in
   "")
     cargo build "${build_args[@]}"
     name="wfinfo-rs-${version}-x86_64-linux"
-    out_dir="target/release"
+    out_dir="${CARGO_TARGET_DIR:-target}/release"
     exe_suffix=""
     strip_cmd=(strip)
     ;;
   x86_64-pc-windows-gnu)
     packaging/cross-env-windows-gnu.sh cargo build "${build_args[@]}" --target "$target"
     name="wfinfo-rs-${version}-x86_64-windows"
-    out_dir="target/${target}/release"
+    out_dir="${CARGO_TARGET_DIR:-target}/${target}/release"
     exe_suffix=".exe"
     strip_cmd=(x86_64-w64-mingw32-strip)
     ;;
