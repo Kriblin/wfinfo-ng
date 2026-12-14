@@ -34,6 +34,8 @@ Both packages install the `wfinfo-rs` binary (the app and its [tools](#tools)), 
 
 Every release on [GitLab](https://gitlab.com/kriblin-tools/wfinfo-rs/-/releases) (and the GitHub mirror) has a `wfinfo-rs-<version>-x86_64-linux.tar.gz` with Tesseract statically linked. You still need the English language data: install your distribution's `tesseract-data-eng` / `tesseract-ocr-eng` package or run `update.sh` next to the binaries.
 
+For Windows there is a `wfinfo-rs-<version>-x86_64-windows.zip`. It is self-contained and needs no extra DLLs. Unpack it and run `update.bat` in that folder once, which downloads the language data into `tessdata\` next to `wfinfo-rs.exe`.
+
 ## Building from Source
 
 ### Prerequisites
@@ -78,6 +80,20 @@ To build and run WFinfo-rs, you need the following system dependencies:
     ```bash
     cargo install --path .
     ```
+
+### Cross-compiling for Windows
+
+The Windows binary can be built on Linux with MinGW-w64 (Arch: `mingw-w64-gcc`, Debian/Ubuntu: `mingw-w64`), `cmake`, `make` and the Rust target:
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+packaging/cross-env-windows-gnu.sh cargo build --release --target x86_64-pc-windows-gnu
+# or the release zip: packaging/make-release-tarball.sh --target x86_64-pc-windows-gnu
+```
+
+The script points the Tesseract build at the MinGW compilers, provides the `mingw32-make` that build expects, and links the C++ runtime statically. `source` it to set up the current shell instead. The tests run under wine with `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine` added to `cargo test --target x86_64-pc-windows-gnu`.
+
+Experimental: [cargo-xwin](https://github.com/rust-cross/cargo-xwin) (with `clang-cl`/`lld-link`) builds the MSVC target with `cargo xwin build --release --target x86_64-pc-windows-msvc`, or a zip with `make-release-tarball.sh --target x86_64-pc-windows-msvc`. cargo-xwin downloads the MSVC CRT and Windows SDK, which means accepting Microsoft's license. That `.exe` also needs the Visual C++ Redistributable, because Tesseract is built against the DLL CRT.
 
 ## Usage
 
@@ -169,8 +185,8 @@ git lfs pull
 2. Tag and push: `git tag -a v0.2.0 -m "Release notes…" && git push origin v0.2.0`.
    The tag must match the `Cargo.toml` version. Tags like `v0.3.0-rc1` create pre-releases without touching the AUR.
 3. CI then:
-   - builds `wfinfo-rs-<version>-x86_64-linux.tar.gz`, uploads it to the GitLab package registry and creates the GitLab release (the tag message becomes the description);
-   - on GitHub (tags pushed or mirrored there), creates a GitHub release with the same tarball;
+   - builds `wfinfo-rs-<version>-x86_64-linux.tar.gz` and the cross-compiled `wfinfo-rs-<version>-x86_64-windows.zip`, uploads them to the GitLab package registry and creates the GitLab release (the tag message becomes the description);
+   - on GitHub (tags pushed or mirrored there), creates a GitHub release with the same archives;
    - for stable tags, updates `pkgver`/checksums/`.SRCINFO` of the [`packaging/aur`](packaging/aur) PKGBUILDs and pushes them to the AUR (`packaging/aur/update.sh`).
 
 AUR publishing needs a protected, masked CI/CD variable `AUR_SSH_PRIVATE_KEY_B64` in GitLab: a private key whose public key is registered with the AUR maintainer account, base64-encoded on one line (`base64 -w0 < ~/.ssh/aur_ci`) because GitLab cannot mask values that contain line breaks. Protect `v*` tags so that only tag pipelines can read it. Without the variable, the `aur-publish` job is skipped.

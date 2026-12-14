@@ -1,0 +1,4 @@
+#!/bin/sh
+# xberg-tesseract's build script names `mingw32-make` as CMake's make program for MinGW targets.
+# That tool exists only on Windows; when cross-compiling from Linux, GNU make does the same job.
+exec make "$@"
