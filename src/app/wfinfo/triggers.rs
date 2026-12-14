@@ -258,37 +258,44 @@ pub(super) fn click_watcher(auto_add: AutoAddState) {
     });
 }
 
-/// Watches global hotkeys and sends the trigger bound to each one when it is pressed.
+/// Registers the global hotkeys and sends the trigger bound to each one when it is pressed.
+///
+/// Call this on the thread that runs the UI event loop, and keep the returned manager alive
+/// while the loop runs: dropping it unregisters the hotkeys. On Windows a press arrives as a
+/// message to a hidden window of the thread that created the manager, so that thread must
+/// handle its messages, which the UI event loop does (macOS also needs the main thread).
+/// Returns `None` if no hotkey could be registered.
+#[must_use = "dropping the manager unregisters the hotkeys"]
 pub(super) fn hotkey_watcher(
     hotkeys: Vec<(HotKey, CaptureTrigger)>,
     event_sender: mpsc::Sender<CaptureTrigger>,
-) {
+) -> Option<GlobalHotKeyManager> {
     debug!("Watching hotkeys: {hotkeys:?}");
-    thread::spawn(move || {
-        let manager = match GlobalHotKeyManager::new() {
-            Ok(manager) => manager,
-            Err(err) => {
-                error!("Failed to create hotkey manager: {}", err);
-                return;
-            }
-        };
-
-        // A hotkey that cannot be registered (e.g. taken by another program) does not stop the
-        // others from working.
-        let registered: Vec<(u32, CaptureTrigger)> = hotkeys
-            .into_iter()
-            .filter_map(|(hotkey, trigger)| match manager.register(hotkey) {
-                Ok(()) => Some((hotkey.id(), trigger)),
-                Err(err) => {
-                    error!("Failed to register hotkey {:?}: {}", hotkey, err);
-                    None
-                }
-            })
-            .collect();
-        if registered.is_empty() {
-            return;
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(manager) => manager,
+        Err(err) => {
+            error!("Failed to create hotkey manager: {}", err);
+            return None;
         }
+    };
 
+    // A hotkey that cannot be registered (e.g. taken by another program) does not stop the
+    // others from working.
+    let registered: Vec<(u32, CaptureTrigger)> = hotkeys
+        .into_iter()
+        .filter_map(|(hotkey, trigger)| match manager.register(hotkey) {
+            Ok(()) => Some((hotkey.id(), trigger)),
+            Err(err) => {
+                error!("Failed to register hotkey {:?}: {}", hotkey, err);
+                None
+            }
+        })
+        .collect();
+    if registered.is_empty() {
+        return None;
+    }
+
+    thread::spawn(move || {
         while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
             debug!("Hotkey event: {:?}", event);
             if event.state != HotKeyState::Pressed {
@@ -302,6 +309,7 @@ pub(super) fn hotkey_watcher(
             }
         }
     });
+    Some(manager)
 }
 
 #[cfg(test)]

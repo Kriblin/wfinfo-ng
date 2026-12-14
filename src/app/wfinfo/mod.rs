@@ -170,7 +170,9 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         warn!("No game log file path specified, automatic detection disabled");
     }
 
-    hotkey_watcher(
+    // Created here, on the thread that runs the event loop below, which delivers the presses
+    // on Windows. Kept until the loop ends.
+    let _hotkeys = hotkey_watcher(
         vec![
             (config.hotkey.parse()?, CaptureTrigger::Manual),
             (config.snapit_hotkey.parse()?, CaptureTrigger::SnapIt),
@@ -181,21 +183,11 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
-    let use_x11 = prefer_x11_backend(
-        std::env::var_os("DISPLAY").is_some(),
-        std::env::var("WFINFO_RS_BACKEND").ok().as_deref(),
-    );
-    info!("UI backend: {}", if use_x11 { "X11" } else { "default" });
     let options = eframe::NativeOptions {
         // Overlays are transparent. egui-wgpu only gives a window a surface with alpha when the
         // root window is transparent; the main window paints its own background.
         viewport: eframe::egui::ViewportBuilder::default().with_transparent(true),
-        event_loop_builder: use_x11.then(|| -> eframe::EventLoopBuilderHook {
-            Box::new(|builder| {
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                builder.with_x11();
-            })
-        }),
+        event_loop_builder: x11_event_loop_hook(),
         ..Default::default()
     };
     let scan_status_ui = scan_status.clone();
@@ -294,8 +286,43 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 /// hidden behind the game and Snap-it labels would not line up with the tiles. Warframe runs
 /// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
 /// `WFINFO_RS_BACKEND=wayland` keeps the default backend.
+#[cfg_attr(
+    not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )),
+    allow(dead_code)
+)]
 fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
     has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
+}
+
+/// The event-loop hook that selects winit's X11 backend, when it should (see `prefer_x11_backend`).
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+    let use_x11 = prefer_x11_backend(
+        std::env::var_os("DISPLAY").is_some(),
+        std::env::var("WFINFO_RS_BACKEND").ok().as_deref(),
+    );
+    info!("UI backend: {}", if use_x11 { "X11" } else { "default" });
+    use_x11.then(|| -> eframe::EventLoopBuilderHook {
+        Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_x11();
+        })
+    })
+}
+
+/// X11 exists only on Linux and the BSDs; elsewhere the UI uses winit's default backend.
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+)))]
+fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+    None
 }
 
 /// Captures the reward screen and recognises its rewards, retrying an automatic capture that
