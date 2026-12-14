@@ -252,15 +252,15 @@ impl Config {
         }
 
         if let Some(ref name) = args.window_name {
-            self.window_name = name.clone();
+            self.window_name.clone_from(name);
         }
 
         if let Some(ref hotkey) = args.hotkey {
-            self.hotkey = hotkey.clone();
+            self.hotkey.clone_from(hotkey);
         }
 
         if let Some(ref hotkey) = args.snapit_hotkey {
-            self.snapit_hotkey = hotkey.clone();
+            self.snapit_hotkey.clone_from(hotkey);
         }
 
         if let Some(delay) = args.capture_delay_ms {
@@ -268,7 +268,7 @@ impl Config {
         }
 
         if let Some(ref level) = args.log_level {
-            self.log_level = level.clone();
+            self.log_level.clone_from(level);
         }
 
         if let Some(timestamps) = args.log_timestamps {

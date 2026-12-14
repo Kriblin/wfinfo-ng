@@ -41,7 +41,7 @@ impl EquipmentType {
         EquipmentType::Skins,
     ];
 
-    pub fn label(&self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             EquipmentType::Warframes => "Warframes",
             EquipmentType::Primary => "Primary",
@@ -121,7 +121,7 @@ pub struct FilteredItems {
 }
 
 impl Refinement {
-    pub fn chance(&self, reward_type: RewardType) -> f32 {
+    pub fn chance(self, reward_type: RewardType) -> f32 {
         match reward_type {
             RewardType::Common => self.common_chance(),
             RewardType::Uncommon => self.uncommon_chance(),
@@ -129,7 +129,7 @@ impl Refinement {
         }
     }
 
-    pub fn common_chance(&self) -> f32 {
+    pub fn common_chance(self) -> f32 {
         match self {
             Refinement::Intact => 0.2533,
             Refinement::Exceptional => 0.2333,
@@ -138,7 +138,7 @@ impl Refinement {
         }
     }
 
-    pub fn uncommon_chance(&self) -> f32 {
+    pub fn uncommon_chance(self) -> f32 {
         match self {
             Refinement::Intact => 0.11,
             Refinement::Exceptional => 0.13,
@@ -147,7 +147,7 @@ impl Refinement {
         }
     }
 
-    pub fn rare_chance(&self) -> f32 {
+    pub fn rare_chance(self) -> f32 {
         match self {
             Refinement::Intact => 0.02,
             Refinement::Exceptional => 0.04,

@@ -41,7 +41,7 @@ fn create_tesseract() -> Result<Tesseract> {
         OcrError::Initialization(format!("Failed to create Tesseract instance: {e}"))
     })?;
     let datapath = get_tessdata_path();
-    debug!("Initializing Tesseract with datapath: {}", datapath);
+    debug!("Initializing Tesseract with datapath: {datapath}");
     ocr.init(&datapath, "eng").map_err(|e| {
         OcrError::Initialization(format!(
             "Could not initialize Tesseract with datapath '{datapath}' (is eng.traineddata installed?): {e}"
@@ -133,10 +133,10 @@ pub fn image_to_string(ocr: &Tesseract, image: &DynamicImage) -> Result<String> 
         3,
         3 * image.width() as i32,
     )
-    .map_err(|e| OcrError::Processing(format!("Failed to set image: {}", e)))?;
+    .map_err(|e| OcrError::Processing(format!("Failed to set image: {e}")))?;
 
     ocr.get_utf8_text()
-        .map_err(|e| OcrError::Processing(format!("Failed to get text: {}", e)).into())
+        .map_err(|e| OcrError::Processing(format!("Failed to get text: {e}")).into())
 }
 
 /// Resolution reported to Tesseract for screenshots.

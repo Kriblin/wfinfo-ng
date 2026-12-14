@@ -36,10 +36,7 @@ fn relic_values(database: &Database, relics: &HashMap<String, Relic>, relic_coun
             match max_value {
                 Some((refinement, value)) => Some((name.to_owned(), *refinement, *value)),
                 None => {
-                    eprintln!(
-                        "Warning: Could not determine best refinement for relic {}",
-                        name
-                    );
+                    eprintln!("Warning: Could not determine best refinement for relic {name}");
                     None
                 }
             }
@@ -51,7 +48,7 @@ fn relic_values(database: &Database, relics: &HashMap<String, Relic>, relic_coun
     sorted_relics
         .iter()
         .take(list_length / 2)
-        .for_each(|(name, refinement, value)| println!("{}:\t{:?}\t{}", name, refinement, value));
+        .for_each(|(name, refinement, value)| println!("{name}:\t{refinement:?}\t{value}"));
     if sorted_relics.len() > list_length / 2 {
         println!("...");
         sorted_relics
@@ -60,7 +57,7 @@ fn relic_values(database: &Database, relics: &HashMap<String, Relic>, relic_coun
             .take((list_length / 2).min(sorted_relics.len() - (list_length / 2)))
             .rev()
             .for_each(|(name, refinement, value)| {
-                println!("{}:\t{:?}\t{}", name, refinement, value)
+                println!("{name}:\t{refinement:?}\t{value}");
             });
     }
 }
@@ -73,7 +70,7 @@ fn best_trace_dump(database: &Database) {
         ("Neo", &database.relics.neo),
         ("Axi", &database.relics.axi),
     ] {
-        for (name, relic) in relic_group.iter() {
+        for (name, relic) in relic_group {
             let intact = database.shared_relic_value(relic, Refinement::Intact, 4);
             let radiant = database.shared_relic_value(relic, Refinement::Radiant, 4);
             relics.push((format!("{prefix} {name}"), radiant - intact));
@@ -86,7 +83,7 @@ fn best_trace_dump(database: &Database) {
     println!("...");
     sorted_relics
         .iter()
-        .for_each(|(name, value)| println!("{}:  \t{}", name, value));
+        .for_each(|(name, value)| println!("{name}:  \t{value}"));
 }
 
 /// Relic tier to show, or the best Void Trace use.

@@ -65,7 +65,7 @@ impl Database {
                     for r4 in &rewards {
                         let max_value = [r1.0, r2.0, r3.0, r4.0]
                             .into_iter()
-                            .max_by(|a, b| a.total_cmp(b))
+                            .max_by(f32::total_cmp)
                             .unwrap_or(0.0);
 
                         value += max_value * r1.1 * r2.1 * r3.1 * r4.1;

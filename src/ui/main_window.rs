@@ -199,7 +199,7 @@ impl MainApp {
             settings_open: Arc::new(AtomicBool::new(false)),
             settings_app: Arc::new(Mutex::new(SettingsApp::new(config_path))),
             inventory_app: Arc::new(Mutex::new(InventoryApp::new(
-                database.clone(),
+                Arc::clone(&database),
                 inventory.clone(),
                 market.clone(),
             ))),
@@ -209,7 +209,7 @@ impl MainApp {
             snapit_receiver: None,
             snapit_open: Arc::new(AtomicBool::new(false)),
             snapit_app: Arc::new(Mutex::new(
-                SnapItApp::new(database.clone(), inventory.clone())
+                SnapItApp::new(Arc::clone(&database), inventory.clone())
                     .with_hotkey(config.snapit_hotkey.clone()),
             )),
             snapit_overlay_since: None,
@@ -217,7 +217,7 @@ impl MainApp {
             auto_add_app: Arc::new(Mutex::new(AutoAddApp::new(
                 auto_add.clone(),
                 inventory.clone(),
-                database.clone(),
+                Arc::clone(&database),
             ))),
             auto_add,
             database,
@@ -453,7 +453,7 @@ impl MainApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        draw_reward_list(ui, rewards, Some(&self.inventory))
+                        draw_reward_list(ui, rewards, Some(&self.inventory));
                     });
             }
             None if log_problem.is_some() => widgets::empty_state(
@@ -498,8 +498,8 @@ impl MainApp {
             id: "wfinfo-settings",
             title: "WFinfo-rs Settings",
             size: [820.0, 560.0],
-            open: self.settings_open.clone(),
-            app: self.settings_app.clone(),
+            open: Arc::clone(&self.settings_open),
+            app: Arc::clone(&self.settings_app),
             draw: SettingsApp::ui,
         }
         .show(ctx);
@@ -507,8 +507,8 @@ impl MainApp {
             id: "wfinfo-inventory",
             title: "WFinfo-rs Inventory",
             size: [1180.0, 740.0],
-            open: self.inventory_open.clone(),
-            app: self.inventory_app.clone(),
+            open: Arc::clone(&self.inventory_open),
+            app: Arc::clone(&self.inventory_app),
             draw: InventoryApp::ui,
         }
         .show(ctx);
@@ -516,8 +516,8 @@ impl MainApp {
             id: "wfinfo-auto-add",
             title: "WFinfo-rs Auto Add",
             size: [560.0, 640.0],
-            open: self.auto_add_open.clone(),
-            app: self.auto_add_app.clone(),
+            open: Arc::clone(&self.auto_add_open),
+            app: Arc::clone(&self.auto_add_app),
             draw: AutoAddApp::ui,
         }
         .show(ctx);
@@ -525,8 +525,8 @@ impl MainApp {
             id: "wfinfo-market",
             title: "WFinfo-rs Market",
             size: [820.0, 560.0],
-            open: self.market_open.clone(),
-            app: self.market_app.clone(),
+            open: Arc::clone(&self.market_open),
+            app: Arc::clone(&self.market_app),
             draw: MarketApp::ui,
         }
         .show(ctx);
@@ -534,8 +534,8 @@ impl MainApp {
             id: "wfinfo-snapit",
             title: "WFinfo-rs Snap-it",
             size: [820.0, 560.0],
-            open: self.snapit_open.clone(),
-            app: self.snapit_app.clone(),
+            open: Arc::clone(&self.snapit_open),
+            app: Arc::clone(&self.snapit_app),
             draw: SnapItApp::ui,
         }
         .show(ctx);
@@ -624,7 +624,7 @@ impl eframe::App for MainApp {
                 self.last_window_check = std::time::Instant::now();
                 ctx.request_repaint_after(check_interval);
             } else {
-                ctx.request_repaint_after(check_interval - elapsed);
+                ctx.request_repaint_after(check_interval.saturating_sub(elapsed));
             }
         }
 
@@ -641,7 +641,7 @@ impl eframe::App for MainApp {
                 self.snapit_overlay_since = None;
                 ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(SNAPIT_OVERLAY_TIMEOUT - elapsed);
+                ctx.request_repaint_after(SNAPIT_OVERLAY_TIMEOUT.saturating_sub(elapsed));
             }
         }
 
@@ -675,7 +675,7 @@ impl eframe::App for MainApp {
                 self.overlay_active = false;
                 ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(timeout - elapsed);
+                ctx.request_repaint_after(timeout.saturating_sub(elapsed));
             }
         }
     }

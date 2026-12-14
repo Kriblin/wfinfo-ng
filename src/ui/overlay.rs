@@ -74,7 +74,7 @@ pub fn draw_overlay(ui: &mut egui::Ui, state: &OverlayState) {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (index, reward) in state.rewards.iter().enumerate() {
             ui.push_id(index, |ui| {
-                reward_card(ui, reward, RewardListStyle::Overlay, None)
+                reward_card(ui, reward, RewardListStyle::Overlay, None);
             });
         }
     });
@@ -101,7 +101,7 @@ pub fn draw_reward_list(ui: &mut egui::Ui, rewards: &[Reward], inventory: Option
             ui.spacing_mut().item_spacing.x = spacing;
             for (index, reward) in row.iter().enumerate() {
                 ui.push_id(row_index * columns + index, |ui| {
-                    reward_card(ui, reward, RewardListStyle::MainWindow, inventory)
+                    reward_card(ui, reward, RewardListStyle::MainWindow, inventory);
                 });
             }
         });

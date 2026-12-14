@@ -89,8 +89,7 @@ impl SettingsState {
             game_log_file_path: config
                 .game_log_file_path
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|p| p.display().to_string()),
             window_name: config.window_name.clone(),
             hotkey: config.hotkey.clone(),
             snapit_hotkey: config.snapit_hotkey.clone(),
@@ -98,18 +97,15 @@ impl SettingsState {
             prices_file_path: config
                 .prices_file_path
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|p| p.display().to_string()),
             items_file_path: config
                 .items_file_path
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|p| p.display().to_string()),
             inventory_file_path: config
                 .inventory_file_path
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|p| p.display().to_string()),
             log_level: config.log_level.clone(),
             log_timestamps: config.log_timestamps,
             save_screenshots: config.save_screenshots,

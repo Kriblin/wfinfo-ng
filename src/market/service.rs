@@ -263,8 +263,8 @@ impl MarketHandle {
         let state = Arc::new(Mutex::new(MarketState::default()));
         let repaint = Arc::new(Mutex::new(None));
         let worker = Worker {
-            state: state.clone(),
-            repaint: repaint.clone(),
+            state: Arc::clone(&state),
+            repaint: Arc::clone(&repaint),
             platform,
             crossplay,
         };
@@ -426,7 +426,7 @@ impl Worker {
                 Ok(())
             }
             MarketCommand::RefreshOrders => self.refresh_orders(client),
-            MarketCommand::CreateOrder(request) => self.create_order(client, request),
+            MarketCommand::CreateOrder(request) => self.create_order(client, &request),
             MarketCommand::UpdateOrder { id, patch } => {
                 if patch.is_empty() {
                     return Ok(());
@@ -467,7 +467,7 @@ impl Worker {
     fn create_order(
         &self,
         client: &mut MarketClient,
-        request: OrderRequest,
+        request: &OrderRequest,
     ) -> Result<(), MarketError> {
         let item = client.item(&request.slug)?;
         if !item.subtypes.is_empty()
@@ -532,7 +532,7 @@ impl Worker {
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

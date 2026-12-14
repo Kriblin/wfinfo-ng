@@ -53,7 +53,7 @@ struct OrderEdit {
 
 impl OrderEdit {
     fn patch(&self) -> OrderPatch {
-        fn changed<T: PartialEq>(base: T, current: T) -> Option<T> {
+        fn changed<T: PartialEq + Copy>(base: T, current: T) -> Option<T> {
             (base != current).then_some(current)
         }
         OrderPatch {

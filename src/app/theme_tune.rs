@@ -54,12 +54,12 @@ impl Default for MyApp {
                 Ok(reader) => match reader.decode() {
                     Ok(image) => Some(image),
                     Err(e) => {
-                        eprintln!("Error decoding image {}: {}", name, e);
+                        eprintln!("Error decoding image {name}: {e}");
                         None
                     }
                 },
                 Err(e) => {
-                    eprintln!("Error opening image {}: {}", name, e);
+                    eprintln!("Error opening image {name}: {e}");
                     None
                 }
             })
@@ -99,12 +99,12 @@ fn spawn_ocr_thread(
         let (prices_path, items_path) = match ensure_database_files(&Config::default()) {
             Ok(paths) => paths,
             Err(e) => {
-                eprintln!("Error updating database files: {}", e);
+                eprintln!("Error updating database files: {e}");
                 if let Err(send_err) = response_sender.send(vec![(
                     "ERROR".to_string(),
-                    format!("Failed to update database files: {}", e),
+                    format!("Failed to update database files: {e}"),
                 )]) {
-                    eprintln!("Error sending database error: {}", send_err);
+                    eprintln!("Error sending database error: {send_err}");
                 }
                 return;
             }
@@ -114,13 +114,13 @@ fn spawn_ocr_thread(
         let database = match Database::load_from_file(&prices_path, &items_path) {
             Ok(db) => db,
             Err(e) => {
-                eprintln!("Error loading database: {}", e);
+                eprintln!("Error loading database: {e}");
                 // Send an error message to the UI and exit the thread
                 if let Err(send_err) = response_sender.send(vec![(
                     "ERROR".to_string(),
-                    format!("Failed to load database: {}", e),
+                    format!("Failed to load database: {e}"),
                 )]) {
-                    eprintln!("Error sending database error: {}", send_err);
+                    eprintln!("Error sending database error: {send_err}");
                 }
                 return;
             }
@@ -132,7 +132,7 @@ fn spawn_ocr_thread(
                 match request_receiver.recv() {
                     Ok(request) => request,
                     Err(e) => {
-                        eprintln!("Error receiving request: {}", e);
+                        eprintln!("Error receiving request: {e}");
                         return; // Exit the thread if the channel is closed
                     }
                 };
@@ -148,17 +148,17 @@ fn spawn_ocr_thread(
 
             // Ensure index is valid
             if index >= images.len() {
-                eprintln!("Invalid image index: {}", index);
+                eprintln!("Invalid image index: {index}");
                 continue;
             }
 
             let image: &DynamicImage = &images[index];
             let (strings, _theme) = ocr::reward_image_to_reward_names(
-                image.clone(),
+                image,
                 Some(Theme::Custom(last_request.to_ordered())),
             )
             .unwrap_or_else(|e| {
-                eprintln!("OCR error: {:?}", e);
+                eprintln!("OCR error: {e:?}");
                 (vec![], Theme::Vitruvian)
             });
 
@@ -168,14 +168,13 @@ fn spawn_ocr_thread(
                     let item = database.find_item(&normalize_string(string), None);
                     (
                         string.to_owned(),
-                        item.map(|item| item.drop_name.to_owned())
-                            .unwrap_or_else(|| "None".to_string()),
+                        item.map_or_else(|| "None".to_string(), |item| item.drop_name.clone()),
                     )
                 })
                 .collect();
 
             if let Err(e) = response_sender.send(results) {
-                eprintln!("Error sending OCR results: {}", e);
+                eprintln!("Error sending OCR results: {e}");
                 return; // Exit the thread if the channel is closed
             }
         }
@@ -200,7 +199,7 @@ impl eframe::App for MyApp {
                 .ocr_request_sender
                 .send((self.selected_image_index, self.settings.clone()))
             {
-                eprintln!("Error sending OCR request: {}", e);
+                eprintln!("Error sending OCR request: {e}");
             }
 
             self.ocr_result = None;
@@ -221,7 +220,7 @@ impl eframe::App for MyApp {
                 .ocr_request_sender
                 .send((self.selected_image_index, self.settings.clone()))
             {
-                eprintln!("Error sending OCR request: {}", e);
+                eprintln!("Error sending OCR request: {e}");
             }
 
             self.ocr_result = None;
@@ -236,7 +235,7 @@ impl eframe::App for MyApp {
                 .ocr_request_sender
                 .send((self.selected_image_index, self.settings.clone()))
             {
-                eprintln!("Error sending OCR request: {}", e);
+                eprintln!("Error sending OCR request: {e}");
             }
         }
 
@@ -257,7 +256,7 @@ impl eframe::App for MyApp {
                     let size = texture.resolution_vec2();
                     ui.add(egui::Image::new(texture).fit_to_exact_size(size * 3.0));
                     if let Some(detections) = self.ocr_result.as_ref() {
-                        ui.label(format!("{:#?}", detections));
+                        ui.label(format!("{detections:#?}"));
                     } else {
                         ui.spinner();
                     }
@@ -311,7 +310,7 @@ impl eframe::App for MyApp {
                         .ocr_request_sender
                         .send((self.selected_image_index, self.settings.clone()))
                     {
-                        eprintln!("Error sending OCR request after slider change: {}", e);
+                        eprintln!("Error sending OCR request after slider change: {e}");
                     }
                     self.ocr_result = None;
                 };

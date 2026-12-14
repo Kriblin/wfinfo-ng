@@ -156,7 +156,7 @@ pub(super) fn log_watcher(
     };
 
     thread::spawn(move || {
-        debug!("Position: {}", position);
+        debug!("Position: {position}");
 
         let (sender, receiver) = mpsc::channel();
         let watcher_config =
@@ -164,7 +164,7 @@ pub(super) fn log_watcher(
         let mut watcher = match RecommendedWatcher::new(sender, watcher_config) {
             Ok(watcher) => watcher,
             Err(err) => {
-                error!("Failed to create file watcher: {}", err);
+                error!("Failed to create file watcher: {err}");
                 status.set_log_failed(format!("Cannot create a file watcher: {err}"));
                 return;
             }
@@ -209,22 +209,22 @@ pub(super) fn log_watcher(
                     for line in &lines {
                         triggered |= tracker.on_line(line, now);
                     }
-                    debug!("Log position: {}", position);
+                    debug!("Log position: {position}");
 
                     if triggered {
-                        info!("Detected, waiting for {} ms...", capture_delay_ms);
+                        info!("Detected, waiting for {capture_delay_ms} ms...");
                         let event_sender = event_sender.clone();
                         // Wait in a separate thread so the watcher keeps reading the log.
                         thread::spawn(move || {
                             sleep(Duration::from_millis(capture_delay_ms));
                             if let Err(err) = event_sender.send(CaptureTrigger::Automatic) {
-                                error!("Failed to send event: {}", err);
+                                error!("Failed to send event: {err}");
                             }
                         });
                     }
                 }
                 Err(err) => {
-                    error!("File watcher channel closed, stopping log watcher: {}", err);
+                    error!("File watcher channel closed, stopping log watcher: {err}");
                     status.set_log_failed("The log watcher stopped");
                     break;
                 }
@@ -274,7 +274,7 @@ pub(super) fn hotkey_watcher(
     let manager = match GlobalHotKeyManager::new() {
         Ok(manager) => manager,
         Err(err) => {
-            error!("Failed to create hotkey manager: {}", err);
+            error!("Failed to create hotkey manager: {err}");
             return None;
         }
     };
@@ -286,7 +286,7 @@ pub(super) fn hotkey_watcher(
         .filter_map(|(hotkey, trigger)| match manager.register(hotkey) {
             Ok(()) => Some((hotkey.id(), trigger)),
             Err(err) => {
-                error!("Failed to register hotkey {:?}: {}", hotkey, err);
+                error!("Failed to register hotkey {hotkey:?}: {err}");
                 None
             }
         })
@@ -297,7 +297,7 @@ pub(super) fn hotkey_watcher(
 
     thread::spawn(move || {
         while let Ok(event) = GlobalHotKeyEvent::receiver().recv() {
-            debug!("Hotkey event: {:?}", event);
+            debug!("Hotkey event: {event:?}");
             if event.state != HotKeyState::Pressed {
                 continue;
             }
@@ -305,7 +305,7 @@ pub(super) fn hotkey_watcher(
                 continue;
             };
             if let Err(err) = event_sender.send(trigger) {
-                error!("Failed to send event: {}", err);
+                error!("Failed to send event: {err}");
             }
         }
     });

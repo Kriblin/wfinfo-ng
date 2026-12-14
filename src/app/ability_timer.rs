@@ -24,7 +24,7 @@ pub fn run(arguments: Arguments) -> anyhow::Result<()> {
 }
 
 /// Arguments of `wfinfo-rs ability-timer`; the help text is on [`crate::config::Command`].
-#[derive(clap::Args, Debug, Clone, PartialEq)]
+#[derive(clap::Args, Debug, Clone, Copy, PartialEq)]
 pub struct Arguments {
     /// Which ability key to look out for
     #[arg(value_enum)]
@@ -59,7 +59,7 @@ impl AbilityKey {
 
 struct MyApp {
     timeout: Duration,
-    key: rdev::Key,
+    key: Key,
 
     last_activated: Option<Instant>,
 
@@ -95,7 +95,7 @@ impl eframe::App for MyApp {
 
         while let Ok(event) = self.event_receiver.try_recv() {
             if event.event_type == EventType::KeyPress(self.key) {
-                self.last_activated = Some(Instant::now())
+                self.last_activated = Some(Instant::now());
             }
         }
     }

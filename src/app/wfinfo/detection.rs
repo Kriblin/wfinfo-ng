@@ -10,13 +10,13 @@ use crate::{
 };
 
 pub(super) fn run_detection(
-    image: DynamicImage,
+    image: &DynamicImage,
     database: &Database,
 ) -> Result<(Vec<Reward>, Theme, Vec<String>), Error> {
     let (text, theme) = reward_image_to_reward_names(image, None)?;
     let raw_text = text.clone();
     let text: Vec<String> = text.iter().map(|text| normalize_string(text)).collect();
-    debug!("{:#?}", text);
+    debug!("{text:#?}");
 
     let items: Vec<Option<&Item>> = text
         .iter()
@@ -26,11 +26,10 @@ pub(super) fn run_detection(
     let best = items
         .iter()
         .map(|item| {
-            item.map(|item| {
+            item.map_or(0.0, |item| {
                 item.platinum
                     .max(item.ducats as f32 / 10.0 + item.platinum / 100.0)
             })
-            .unwrap_or(0.0)
         })
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(&b.1))

@@ -156,14 +156,14 @@ impl AutoAddState {
         f(&self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     fn change<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let result = f(&mut self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
         if let Some(ctx) = self.repaint.get() {
             ctx.request_repaint();
         }
@@ -253,7 +253,7 @@ impl AutoAddState {
         let mut inner = self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = inner.entries.last_mut().filter(|entry| entry.is_open(now)) else {
             return;
         };
@@ -298,7 +298,7 @@ impl AutoAddState {
         let mut inner = self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut inner.pending_show)
     }
 

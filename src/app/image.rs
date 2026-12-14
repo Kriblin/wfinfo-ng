@@ -22,40 +22,41 @@ pub fn run() -> anyhow::Result<()> {
 
     for argument in std::env::args().skip(1) {
         let filepath = PathBuf::from(argument);
-        println!("Processing file: {:?}", filepath);
+        let shown = filepath.display();
+        println!("Processing file: {shown}");
 
         // Open and decode the image
         let image = match ImageReader::open(&filepath) {
             Ok(reader) => match reader.decode() {
                 Ok(img) => img,
                 Err(e) => {
-                    eprintln!("Error decoding image {:?}: {}", filepath, e);
+                    eprintln!("Error decoding image {shown}: {e}");
                     continue; // Skip this file and continue with the next one
                 }
             },
             Err(e) => {
-                eprintln!("Error opening image {:?}: {}", filepath, e);
+                eprintln!("Error opening image {shown}: {e}");
                 continue; // Skip this file and continue with the next one
             }
         };
 
         // Process the image with OCR
-        let (detections, theme) = match reward_image_to_reward_names(image.clone(), None) {
+        let (detections, theme) = match reward_image_to_reward_names(&image, None) {
             Ok(res) => res,
             Err(e) => {
-                eprintln!("Error processing image {:?} with OCR: {}", filepath, e);
+                eprintln!("Error processing image {shown} with OCR: {e}");
                 continue; // Skip this file and continue with the next one
             }
         };
-        println!("{:#?}", detections);
+        println!("{detections:#?}");
 
         let text: Vec<_> = detections.iter().map(|s| normalize_string(s)).collect();
-        println!("{:#?}", text);
+        println!("{text:#?}");
 
         let (prices_path, items_path) = match ensure_database_files(&Config::default()) {
             Ok(paths) => paths,
             Err(e) => {
-                eprintln!("Error updating database files: {}", e);
+                eprintln!("Error updating database files: {e}");
                 continue;
             }
         };
@@ -64,13 +65,13 @@ pub fn run() -> anyhow::Result<()> {
         let db = match Database::load_from_file(&prices_path, &items_path) {
             Ok(db) => db,
             Err(e) => {
-                eprintln!("Error loading database: {}", e);
+                eprintln!("Error loading database: {e}");
                 continue; // Skip this file and continue with the next one
             }
         };
 
         let items: Vec<_> = text.iter().map(|s| db.find_item(s, None)).collect();
-        for item in items.iter() {
+        for item in &items {
             if let Some(item) = item {
                 println!("{}: {}\n", item.drop_name, item.platinum);
             } else {
@@ -80,17 +81,14 @@ pub fn run() -> anyhow::Result<()> {
 
         let item_names = items
             .iter()
-            .map(|item| {
-                item.map(|item| item.drop_name.clone())
-                    .unwrap_or_else(|| "ERROR".to_string())
-            })
+            .map(|item| item.map_or_else(|| "ERROR".to_string(), |item| item.drop_name.clone()))
             .collect();
 
         // Get the filename
         let filename = match filepath.file_name() {
             Some(name) => name.to_string_lossy().to_string(),
             None => {
-                eprintln!("Error getting filename from {:?}", filepath);
+                eprintln!("Error getting filename from {shown}");
                 continue; // Skip this file and continue with the next one
             }
         };
@@ -103,7 +101,7 @@ pub fn run() -> anyhow::Result<()> {
             },
         );
 
-        println!("{:?}", filepath);
+        println!("{shown}");
     }
 
     // Save the labels to a JSON file

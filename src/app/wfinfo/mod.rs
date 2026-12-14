@@ -59,10 +59,10 @@ fn benchmark() -> anyhow::Result<()> {
     for _ in 0..10 {
         let image = image::open("input3.png")?;
         println!("Converted");
-        let (text, _theme) = reward_image_to_reward_names(image, None)?;
+        let (text, _theme) = reward_image_to_reward_names(&image, None)?;
         println!("got names");
         let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
-        println!("{:#?}", text);
+        println!("{text:#?}");
     }
 
     // Clean up OCR resources
@@ -76,22 +76,22 @@ fn benchmark() -> anyhow::Result<()> {
 ///
 /// Returns an error if the configuration is invalid, the item database cannot be loaded or the
 /// window cannot be created.
-pub fn run(args: Args) -> anyhow::Result<()> {
+pub fn run(args: &Args) -> anyhow::Result<()> {
     // Load configuration from file
     let config_path = Config::resolve_file_path(args.config_file.as_deref())?;
 
     let mut config = Config::load_from_file(&config_path).unwrap_or_else(|err| {
-        eprintln!("Error loading config file: {}", err);
+        eprintln!("Error loading config file: {err}");
         eprintln!("Using default configuration");
         Config::default()
     });
 
     // Update configuration with command-line arguments
-    config.update_from_args(&args);
+    config.update_from_args(args);
 
     // Validate configuration
     if let Err(err) = config.validate() {
-        eprintln!("Configuration error: {}", err);
+        eprintln!("Configuration error: {err}");
         return Err(err);
     }
 
@@ -208,7 +208,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             let scan_status_thread = scan_status.clone();
             let window_title_thread = window_title_state.clone();
             let window_capture_thread = window_capture_state.clone();
-            let db_thread = db.clone();
+            let db_thread = Arc::clone(&db);
             let config_thread = config_clone.clone();
 
             thread::spawn(move || {
@@ -248,7 +248,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                     .unwrap_or_else(|payload| {
                         let message = payload
                             .downcast_ref::<&str>()
-                            .map(|message| message.to_string())
+                            .map(ToString::to_string)
                             .or_else(|| payload.downcast_ref::<String>().cloned())
                             .unwrap_or_else(|| "unknown panic".to_string());
                         error!("Scan crashed: {message}");
@@ -344,7 +344,7 @@ fn run_reward_scan(
 
     let mut retries_done = 0;
     loop {
-        info!("Capturing from trigger: {:?} kind: {:?}", trigger, kind);
+        info!("Capturing from trigger: {trigger:?} kind: {kind:?}");
         let current_title = window_title.get();
         let (image, origin) =
             match capture_image_with_origin(&config.capture_mode, &current_title, window_capture) {
@@ -352,12 +352,12 @@ fn run_reward_scan(
                 Err(err) => {
                     // Not finding the window will not fix itself within a retry.
                     error!("{err}");
-                    outcome = ScanOutcome::Failed(err.to_string());
+                    outcome = ScanOutcome::Failed(err);
                     break;
                 }
             };
 
-        let result = run_detection(image.clone(), database);
+        let result = run_detection(&image, database);
         let rewards_found = matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
         if should_retry(trigger, rewards_found, screen_state.is_open(), retries_done) {
             retries_done += 1;
@@ -379,7 +379,7 @@ fn run_reward_scan(
                 if config.save_screenshots
                     && let Err(e) = save_screenshot_and_label(&image, &theme, &raw_text)
                 {
-                    error!("Failed to save screenshot: {}", e);
+                    error!("Failed to save screenshot: {e}");
                 }
                 let screen = RewardScreen {
                     origin,
@@ -390,11 +390,11 @@ fn run_reward_scan(
                 };
                 auto_add.record(rewards.clone(), screen, Instant::now());
                 if let Err(e) = reward_sender.send(RewardScan { rewards }) {
-                    error!("Failed to send rewards to UI: {}", e);
+                    error!("Failed to send rewards to UI: {e}");
                 }
             }
             Err(e) => {
-                error!("Error during detection: {}", e);
+                error!("Error during detection: {e}");
                 outcome = ScanOutcome::Failed(e.to_string());
             }
         }
@@ -418,7 +418,7 @@ fn run_snapit(
             Ok(capture) => capture,
             Err(err) => {
                 error!("{err}");
-                return ScanOutcome::Failed(err.to_string());
+                return ScanOutcome::Failed(err);
             }
         };
     let result = match snap(&image, database) {
@@ -543,10 +543,7 @@ mod test {
     /// The images are stored in Git LFS. Without LFS, the files are small text pointers,
     /// which would otherwise fail with an unhelpful "Invalid PNG signature" error.
     fn open_test_image(path: &str) -> anyhow::Result<image::DynamicImage> {
-        if std::fs::read(path)
-            .map(|bytes| bytes.starts_with(b"version https://git-lfs"))
-            .unwrap_or(false)
-        {
+        if std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"version https://git-lfs")) {
             panic!(
                 "{path} is a Git LFS pointer, not an image. Run `git lfs install && git lfs pull`."
             );
@@ -561,13 +558,13 @@ mod test {
     fn single_image() -> anyhow::Result<()> {
         let image = open_test_image("test-images/FullScreenShot2026-02-25 22-36-26255760907.png")?;
 
-        let (text, _theme) = reward_image_to_reward_names(image, None)?;
+        let (text, _theme) = reward_image_to_reward_names(&image, None)?;
         let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
-        println!("{:#?}", text);
+        println!("{text:#?}");
 
         let db = Database::load_test_data()?;
         let items: Vec<_> = text.iter().map(|s| db.find_item(s, None)).collect();
-        println!("{:#?}", items);
+        println!("{items:#?}");
 
         assert_eq!(
             items[0].context("Didn't find item 0")?.drop_name,
@@ -599,36 +596,31 @@ mod test {
         for (filename, label) in labels {
             let image = open_test_image(&format!("test-images/{filename}"))?;
 
-            let (text, _theme) = reward_image_to_reward_names(image, None)?;
+            let (text, _theme) = reward_image_to_reward_names(&image, None)?;
             let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
-            println!("{:#?}", text);
+            println!("{text:#?}");
 
             let db = Database::load_test_data()?;
             let items: Vec<Option<&Item>> = text.iter().map(|s| db.find_item(s, None)).collect();
-            println!("{:#?}", items);
-            println!("{}", filename);
+            println!("{items:#?}");
+            println!("{filename}");
 
-            let item_names: Vec<Option<String>> = items
+            let item_names = items
                 .iter()
-                .map(|item| item.map(|item| item.drop_name.clone()))
-                .collect();
+                .map(|item| item.map(|item| item.drop_name.clone()));
 
-            let expected_item_names: Vec<Option<String>> = label
-                .items
-                .iter()
-                .map(|s| {
-                    let normalized = normalize_string(s);
-                    if normalized.is_empty() {
-                        None
-                    } else {
-                        db.find_item(&normalized, None)
-                            .map(|item| item.drop_name.clone())
-                    }
-                })
-                .collect();
+            let expected_item_names = label.items.iter().map(|s| {
+                let normalized = normalize_string(s);
+                if normalized.is_empty() {
+                    None
+                } else {
+                    db.find_item(&normalized, None)
+                        .map(|item| item.drop_name.clone())
+                }
+            });
 
-            for (result, expectation) in item_names.into_iter().zip(expected_item_names) {
-                assert_eq!(result, expectation)
+            for (result, expectation) in item_names.zip(expected_item_names) {
+                assert_eq!(result, expectation);
             }
         }
 
@@ -640,12 +632,11 @@ mod test {
         // Skip this dataset-heavy test when images are not present in the repo
         let has_images = std::fs::read_dir("test-images")
             .ok()
-            .map(|rd| {
+            .is_some_and(|rd| {
                 rd.filter_map(Result::ok)
                     .map(|e| e.path())
-                    .any(|p| matches!(p.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()), Some(ext) if ext == "png" || ext == "jpg" || ext == "jpeg"))
-            })
-            .unwrap_or(false);
+                    .any(|p| matches!(p.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase), Some(ext) if ext == "png" || ext == "jpg" || ext == "jpeg"))
+            });
         if !has_images {
             eprintln!("Skipping wfi_images_99_percent: no images found in 'test-images/'");
             return Ok(());
@@ -661,29 +652,29 @@ mod test {
             .map(|(filename, label)| -> anyhow::Result<usize> {
                 let image = open_test_image(&format!("test-images/{filename}"))?;
 
-                let (text, _theme) = match reward_image_to_reward_names(image, None) {
+                let (text, _theme) = match reward_image_to_reward_names(&image, None) {
                     Ok(res) => res,
                     Err(e) => {
-                        println!("Error processing image {}: {}", filename, e);
+                        println!("Error processing image {filename}: {e}");
                         return Ok(0);
                     }
                 };
 
                 let text: Vec<_> = text.iter().map(|s| normalize_string(s)).collect();
-                println!("{:#?}", text);
+                println!("{text:#?}");
 
                 let db = match Database::load_test_data() {
                     Ok(db) => db,
                     Err(e) => {
-                        println!("Error loading database for image {}: {}", filename, e);
+                        println!("Error loading database for image {filename}: {e}");
                         return Ok(0);
                     }
                 };
 
                 let items: Vec<Option<&Item>> =
                     text.iter().map(|s| db.find_item(s, None)).collect();
-                println!("{:#?}", items);
-                println!("{}", filename);
+                println!("{items:#?}");
+                println!("{filename}");
 
                 let item_names: Vec<Option<String>> = items
                     .iter()
@@ -724,14 +715,14 @@ mod test {
     fn images() -> anyhow::Result<()> {
         let tests = ["FullScreenShot2026-02-25 22-49-36599898510.png"];
         for i in tests {
-            let image_path = format!("test-images/{}", i);
+            let image_path = format!("test-images/{i}");
             let image = open_test_image(&image_path)?;
 
             let theme = detect_theme(&image)
                 .with_context(|| format!("Failed to detect theme for image {image_path}"))?;
-            println!("Theme: {:?}", theme);
+            println!("Theme: {theme:?}");
 
-            let parts = extract_parts(&image, theme);
+            let parts = extract_parts(&image, &theme);
 
             let ocr = Tesseract::new().context("Could not create Tesseract")?;
             ocr.init(get_tessdata_path(), "eng")
@@ -752,7 +743,7 @@ mod test {
                 .context("Failed to set image")?;
 
                 let text = ocr.get_utf8_text().context("Failed to get text")?;
-                println!("{}", text);
+                println!("{text}");
             }
             println!("=================");
         }
