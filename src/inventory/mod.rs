@@ -5,8 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{BufWriter, Write},
+    fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{Config, app_dir},
-    database::{Database, PrimeSet, SetPart, cache::temp_file_path},
+    database::{Database, PrimeSet, SetPart, cache::write_json_atomic},
 };
 
 pub const INVENTORY_FILE_NAME: &str = "inventory.json";
@@ -168,34 +167,7 @@ impl Inventory {
 
     /// Writes the inventory to `path` atomically.
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("Failed to create inventory directory {}", parent.display())
-            })?;
-        }
-
-        let temp_path = temp_file_path(path);
-        let result = (|| -> Result<()> {
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)
-                .with_context(|| format!("Failed to create {}", temp_path.display()))?;
-            let mut writer = BufWriter::new(file);
-            serde_json::to_writer_pretty(&mut writer, self)
-                .with_context(|| format!("Failed to write {}", temp_path.display()))?;
-            writer
-                .flush()
-                .with_context(|| format!("Failed to flush {}", temp_path.display()))?;
-            drop(writer);
-            fs::rename(&temp_path, path)
-                .with_context(|| format!("Failed to replace inventory {}", path.display()))
-        })();
-
-        if result.is_err() {
-            let _ = fs::remove_file(&temp_path);
-        }
-        result
+        write_json_atomic(self, path, "inventory")
     }
 }
 

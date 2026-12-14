@@ -11,6 +11,7 @@ use reqwest::{
     StatusCode,
     header::{ETAG, IF_NONE_MATCH},
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{Config, app_dir};
@@ -250,43 +251,7 @@ fn cached_file_status(path: &Path, label: &str) -> CachedFileRefreshResult {
 fn write_json_to_file(json: &str, destination: &Path) -> Result<()> {
     let value: Value = serde_json::from_str(json)
         .with_context(|| format!("Invalid JSON downloaded for {}", destination.display()))?;
-
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create database directory {}", parent.display()))?;
-    }
-
-    let temp_path = temp_file_path(destination);
-    let result = (|| -> Result<()> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .with_context(|| format!("Failed to create temporary file {}", temp_path.display()))?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut writer, &value)
-            .with_context(|| format!("Failed to write JSON to {}", temp_path.display()))?;
-        writer
-            .flush()
-            .with_context(|| format!("Failed to flush JSON to {}", temp_path.display()))?;
-        drop(writer);
-
-        fs::rename(&temp_path, destination).with_context(|| {
-            format!(
-                "Failed to replace database file {} with {}",
-                destination.display(),
-                temp_path.display()
-            )
-        })?;
-
-        Ok(())
-    })();
-
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-
-    result
+    write_json_atomic(&value, destination, "database file")
 }
 
 fn is_valid_json_file(path: &Path) -> bool {
@@ -335,6 +300,49 @@ fn default_database_dir() -> Result<PathBuf> {
     dirs::cache_dir()
         .ok_or_else(|| anyhow!("Could not determine cache directory"))
         .map(|path| app_dir(&path))
+}
+
+/// Writes `value` as pretty-printed JSON to `destination` atomically: it is written to a
+/// temporary file next to it, which then replaces `destination`. The temporary file is removed
+/// if anything fails. `what` names the file in error messages, e.g. "inventory".
+pub(crate) fn write_json_atomic<T: Serialize + ?Sized>(
+    value: &T,
+    destination: &Path,
+    what: &str,
+) -> Result<()> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {what} directory {}", parent.display()))?;
+    }
+
+    let temp_path = temp_file_path(destination);
+    let result = (|| -> Result<()> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .with_context(|| format!("Failed to create temporary file {}", temp_path.display()))?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, value)
+            .with_context(|| format!("Failed to write {what} to {}", temp_path.display()))?;
+        writer
+            .flush()
+            .with_context(|| format!("Failed to flush {what} to {}", temp_path.display()))?;
+        drop(writer);
+
+        fs::rename(&temp_path, destination).with_context(|| {
+            format!(
+                "Failed to replace {what} {} with {}",
+                destination.display(),
+                temp_path.display()
+            )
+        })
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
 }
 
 pub(crate) fn temp_file_path(destination: &Path) -> PathBuf {

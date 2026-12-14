@@ -208,12 +208,7 @@ impl Theme {
             Theme::Custom(range) => return range.get_average(),
         };
 
-        let components = (
-            components.0 as f32 / 255.0,
-            components.1 as f32 / 255.0,
-            components.2 as f32 / 255.0,
-        );
-        Hsl::from_color(Srgb::from_components(components))
+        rgb_to_hsl(components)
     }
 
     pub fn secondary(&self) -> Hsl {
@@ -236,11 +231,11 @@ impl Theme {
             Theme::Custom(range) => return range.get_average(),
         };
 
-        let components = (
-            components.0 as f32 / 255.0,
-            components.1 as f32 / 255.0,
-            components.2 as f32 / 255.0,
-        );
-        Hsl::from_color(Srgb::from_components(components))
+        rgb_to_hsl(components)
     }
+}
+
+/// Converts 8-bit sRGB components to HSL.
+fn rgb_to_hsl((r, g, b): (u8, u8, u8)) -> Hsl {
+    Hsl::from_color(Srgb::new(r, g, b).into_format::<f32>())
 }
