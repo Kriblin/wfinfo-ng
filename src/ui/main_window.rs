@@ -13,7 +13,7 @@ use log::debug;
 
 use crate::{
     capture::{
-        monitors::{XMonitor, monitor_of_rect, x_monitors},
+        monitors::{XMonitor, image_to_screen, monitor_of_rect, x_monitors},
         source::find_window_by_title,
     },
     config::{CaptureMode, Config},
@@ -125,39 +125,26 @@ fn first_monitor() -> Option<XMonitor> {
     list_monitors().into_iter().next()
 }
 
-/// Places the Snap-it `labels` of `capture` on the screen, in X pixels.
-///
-/// A window capture is in X pixels from the window's position. A monitor capture is not: xcap
-/// reports the monitor's position divided by a scale and may take the image through Wayland, so
-/// with the captured `monitor` known the image is stretched over its X area.
+/// Places the Snap-it `labels` of `capture` on the screen, in X pixels. `monitor` is the
+/// captured monitor in monitor capture mode (see [`image_to_screen`]).
 fn snap_labels_on_screen(
     capture: &SnapCapture,
     labels: Vec<TileLabel>,
     monitor: Option<&XMonitor>,
 ) -> SnapLabels {
-    let origin = &capture.origin;
-    let scale = origin.scale.max(0.1);
-    let image = egui::vec2(
-        capture.result.image_width as f32,
-        capture.result.image_height as f32,
-    );
-    let place = |point: egui::Pos2| -> egui::Pos2 {
-        // The label's position in image pixels.
-        let pixels = point.to_vec2() * scale;
-        match monitor.filter(|_| image.x > 0.0 && image.y > 0.0) {
-            Some(monitor) => egui::pos2(
-                monitor.x as f32 + pixels.x * monitor.width as f32 / image.x,
-                monitor.y as f32 + pixels.y * monitor.height as f32 / image.y,
-            ),
-            None => (pixels + egui::vec2(origin.x as f32, origin.y as f32)).to_pos2(),
-        }
-    };
+    let scale = capture.origin.scale.max(0.1);
+    let image = (capture.result.image_width, capture.result.image_height);
+    let to_screen = image_to_screen(capture.origin, image, monitor);
     SnapLabels {
         labels: labels
             .into_iter()
-            .map(|label| TileLabel {
-                position: place(label.position),
-                ..label
+            .map(|label| {
+                // `tile_labels` gives positions in points; the image is in pixels.
+                let (x, y) = to_screen((label.position.x * scale, label.position.y * scale));
+                TileLabel {
+                    position: egui::pos2(x, y),
+                    ..label
+                }
             })
             .collect(),
         scale,
