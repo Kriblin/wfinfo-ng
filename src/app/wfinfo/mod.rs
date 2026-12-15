@@ -44,7 +44,7 @@ use crate::{
     ui::{
         auto_add::{AutoAddState, RewardScreen},
         main_window::MainApp,
-        overlay::RewardScan,
+        overlay::{RewardScan, ShownRewards, refresh_ownership},
         snapit::SnapCapture,
         state::{
             InventoryState, ScanKind, ScanOutcome, ScanStatus, WindowCaptureState, WindowTitleState,
@@ -170,7 +170,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
     // Started before the event loop: the UI backend depends on whether it works.
-    let overlay_sink = layer_overlay_sink();
+    let overlay_sink = layer_overlay_sink(&scan_status);
 
     let options = eframe::NativeOptions {
         // Overlays are transparent. egui-wgpu only gives a window a surface with alpha when the
@@ -200,6 +200,8 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 screen_state,
                 reward_sender,
                 auto_add: auto_add.clone(),
+                overlay_sink: overlay_sink.clone(),
+                inventory: inventory.clone(),
             };
 
             thread::spawn(move || {
@@ -303,14 +305,14 @@ fn overlay_backend(value: Option<&str>) -> OverlayBackend {
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
 ))]
-fn layer_overlay_sink() -> Option<Box<dyn crate::ui::overlay::OverlaySink>> {
+fn layer_overlay_sink(status: &ScanStatus) -> Option<Arc<dyn crate::ui::overlay::OverlaySink>> {
     let backend = overlay_backend(std::env::var("WFINFO_RS_OVERLAY").ok().as_deref());
     if backend == OverlayBackend::X11 {
         info!("Overlays: X11 windows (WFINFO_RS_OVERLAY=x11)");
         return None;
     }
-    match crate::ui::layer_overlay::LayerOverlay::spawn() {
-        Ok(overlay) => Some(Box::new(overlay)),
+    match crate::ui::layer_overlay::LayerOverlay::spawn(status) {
+        Ok(overlay) => Some(Arc::new(overlay)),
         Err(error) => {
             if backend == OverlayBackend::LayerShell {
                 warn!("Layer-shell overlay unavailable, using X11 windows: {error:#}");
@@ -327,7 +329,7 @@ fn layer_overlay_sink() -> Option<Box<dyn crate::ui::overlay::OverlaySink>> {
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
 )))]
-fn layer_overlay_sink() -> Option<Box<dyn crate::ui::overlay::OverlaySink>> {
+fn layer_overlay_sink(_status: &ScanStatus) -> Option<Arc<dyn crate::ui::overlay::OverlaySink>> {
     None
 }
 
@@ -405,6 +407,9 @@ struct ScanWorker {
     screen_state: RewardScreenState,
     reward_sender: mpsc::Sender<RewardScan>,
     auto_add: AutoAddState,
+    /// Gets the rewards at once, as the main window may only see them late while it is hidden.
+    overlay_sink: Option<Arc<dyn crate::ui::overlay::OverlaySink>>,
+    inventory: InventoryState,
 }
 
 impl ScanWorker {
@@ -419,6 +424,8 @@ impl ScanWorker {
             screen_state,
             reward_sender,
             auto_add,
+            overlay_sink,
+            inventory,
         } = self;
         let outcome;
 
@@ -471,8 +478,14 @@ impl ScanWorker {
                         // One OCR text per card, recognised or not.
                         slot_count: raw_text.len(),
                     };
-                    auto_add.record(rewards.clone(), screen, Instant::now());
-                    if let Err(e) = reward_sender.send(RewardScan { rewards }) {
+                    let at = Instant::now();
+                    auto_add.record(rewards.clone(), screen, at);
+                    if let Some(sink) = overlay_sink {
+                        let mut shown = rewards.clone();
+                        refresh_ownership(&mut shown, database, inventory);
+                        sink.show_rewards(ShownRewards { rewards: shown, at });
+                    }
+                    if let Err(e) = reward_sender.send(RewardScan { rewards, at }) {
                         error!("Failed to send rewards to UI: {e}");
                     }
                 }

@@ -14,7 +14,11 @@
 
 use std::{
     ptr::NonNull,
-    sync::{Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,7 +26,7 @@ use std::{
 use anyhow::{Context as _, anyhow, bail};
 use eframe::egui;
 use egui_wgpu::wgpu;
-use log::{debug, info, warn};
+use log::{debug, error, info, warn};
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
@@ -57,7 +61,8 @@ use wayland_client::{
 use crate::{
     capture::monitors::XMonitor,
     ui::{
-        overlay::{OverlayScene, OverlaySink, draw_scene},
+        overlay::{OverlayScene, OverlaySink, OverlayUi, ShownRewards, compose_scene, draw_scene},
+        state::ScanStatus,
         theme,
     },
 };
@@ -71,11 +76,37 @@ const REOPEN_DELAY: Duration = Duration::from_secs(1);
 /// Repaint requests further away than this are ignored; egui uses `Duration::MAX` for "never".
 const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60);
 
+/// How many surfaces may be lost in a row before the overlay gives up, as the GPU is gone.
+const MAX_LOST_SURFACES: u32 = 5;
+
+/// What the overlay thread is told.
+enum Message {
+    Ui(OverlayUi),
+    Rewards(ShownRewards),
+    /// The scan status changed; it is read from the shared [`ScanStatus`].
+    Status,
+}
+
 /// Handle to the overlay thread. Dropping it closes the layer surface.
 pub struct LayerOverlay {
-    sender: Sender<OverlayScene>,
-    /// The scene sent last, so an unchanged scene is not drawn again.
-    last: Mutex<Option<OverlayScene>>,
+    sender: Sender<Message>,
+    /// Cleared when the thread ends, also by a panic.
+    alive: Arc<AtomicBool>,
+    /// What was sent last, so unchanged parts are not drawn again.
+    last_ui: Mutex<Option<OverlayUi>>,
+    last_rewards: Mutex<Option<ShownRewards>>,
+}
+
+/// Clears the alive flag when the overlay thread ends, however it ends.
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+        if thread::panicking() {
+            error!("The layer-shell overlay crashed; overlays are not shown until a restart");
+        }
+    }
 }
 
 impl LayerOverlay {
@@ -84,16 +115,20 @@ impl LayerOverlay {
     /// # Errors
     /// Fails if there is no Wayland compositor, if it does not offer `zwlr_layer_shell_v1`, or
     /// if wgpu cannot draw transparent surfaces on it.
-    pub fn spawn() -> anyhow::Result<Self> {
+    pub fn spawn(status: &ScanStatus) -> anyhow::Result<Self> {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             bail!("WAYLAND_DISPLAY is not set");
         }
-        let (sender, receiver) = channel::channel::<OverlayScene>();
+        let (sender, receiver) = channel::channel::<Message>();
         let (ready_sender, ready_receiver) = mpsc::channel::<anyhow::Result<()>>();
+        let alive = Arc::new(AtomicBool::new(true));
+        let guard = AliveGuard(Arc::clone(&alive));
+        let thread_status = status.clone();
         thread::Builder::new()
             .name("wfinfo-layer-overlay".to_string())
             .spawn(move || {
-                let mut overlay = match OverlayThread::new(receiver) {
+                let _guard = guard;
+                let mut overlay = match OverlayThread::new(receiver, thread_status) {
                     Ok(overlay) => {
                         let _ = ready_sender.send(Ok(()));
                         overlay
@@ -103,33 +138,65 @@ impl LayerOverlay {
                         return;
                     }
                 };
-                if let Err(error) = overlay.run() {
-                    warn!("Layer-shell overlay stopped: {error:#}");
+                match overlay.run() {
+                    Ok(()) => debug!("Layer-shell overlay ended"),
+                    Err(error) => {
+                        error!("The layer-shell overlay stopped: {error:#}");
+                    }
                 }
             })
             .context("cannot start the overlay thread")?;
         ready_receiver
             .recv()
             .map_err(|_| anyhow!("the overlay thread ended during setup"))??;
+        // The thread reads the status itself, so it follows it while the main window is hidden.
+        let status_sender = sender.clone();
+        status.on_change(move || {
+            let _ = status_sender.send(Message::Status);
+        });
         Ok(Self {
             sender,
-            last: Mutex::new(None),
+            alive,
+            last_ui: Mutex::new(None),
+            last_rewards: Mutex::new(None),
         })
+    }
+
+    /// Sends `message` unless the thread has ended, which it reports itself.
+    fn send(&self, message: Message) {
+        if self.is_alive() {
+            let _ = self.sender.send(message);
+        }
     }
 }
 
+/// Stores `value` in `last` and returns whether it differs from the value stored before.
+fn changed<T: PartialEq + Clone>(last: &Mutex<Option<T>>, value: &T) -> bool {
+    let Ok(mut last) = last.lock() else {
+        return true;
+    };
+    if last.as_ref() == Some(value) {
+        return false;
+    }
+    *last = Some(value.clone());
+    true
+}
+
 impl OverlaySink for LayerOverlay {
-    fn show(&self, scene: OverlayScene) {
-        let Ok(mut last) = self.last.lock() else {
-            return;
-        };
-        if last.as_ref() == Some(&scene) {
-            return;
+    fn set_ui(&self, ui: OverlayUi) {
+        if changed(&self.last_ui, &ui) {
+            self.send(Message::Ui(ui));
         }
-        *last = Some(scene.clone());
-        if self.sender.send(scene).is_err() {
-            warn!("The layer-shell overlay thread has stopped; overlays are not shown");
+    }
+
+    fn show_rewards(&self, rewards: ShownRewards) {
+        if changed(&self.last_rewards, &rewards) {
+            self.send(Message::Rewards(rewards));
         }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
     }
 }
 
@@ -140,7 +207,7 @@ struct OverlayThread {
 }
 
 impl OverlayThread {
-    fn new(receiver: Channel<OverlayScene>) -> anyhow::Result<Self> {
+    fn new(receiver: Channel<Message>, status: ScanStatus) -> anyhow::Result<Self> {
         // Declared first, so on every error path it is dropped after the wgpu objects below.
         let connection =
             Connection::connect_to_env().context("cannot connect to the Wayland compositor")?;
@@ -161,9 +228,10 @@ impl OverlayThread {
             .map_err(|error| anyhow!("cannot watch the Wayland connection: {error}"))?;
         handle
             .insert_source(receiver, |event, (), state| match event {
-                // Every queued scene is taken before the timer fires, so only the newest is drawn.
-                channel::Event::Msg(scene) => {
-                    state.scene = scene;
+                // Every queued message is taken before the timer fires, so a burst of them is
+                // drawn once.
+                channel::Event::Msg(message) => {
+                    state.receive(message);
                     state.schedule_draw(Duration::ZERO);
                 }
                 channel::Event::Closed => state.signal.stop(),
@@ -188,7 +256,11 @@ impl OverlayThread {
             qh,
             egui,
             started: Instant::now(),
+            ui: OverlayUi::default(),
+            rewards: None,
+            status,
             scene: OverlayScene::default(),
+            lost_surfaces: 0,
             redraw: None,
             loop_handle: handle,
             signal: event_loop.get_signal(),
@@ -218,7 +290,13 @@ struct OverlayState {
     qh: QueueHandle<OverlayState>,
     egui: egui::Context,
     started: Instant,
+    ui: OverlayUi,
+    rewards: Option<ShownRewards>,
+    status: ScanStatus,
+    /// The scene drawn last.
     scene: OverlayScene,
+    /// Surfaces lost in a row; see [`MAX_LOST_SURFACES`].
+    lost_surfaces: u32,
     /// The timer of the next draw and when it fires.
     redraw: Option<(Instant, RegistrationToken)>,
     loop_handle: LoopHandle<'static, OverlayState>,
@@ -281,6 +359,13 @@ impl OverlayState {
     /// Brings the surface in line with the scene: none while it is empty, so nothing covers the
     /// game, and drawn otherwise.
     fn draw(&mut self) {
+        let now = Instant::now();
+        let (scene, next_change) =
+            compose_scene(&self.ui, self.rewards.as_ref(), self.status.view(now), now);
+        self.scene = scene;
+        if let Some(next) = next_change {
+            self.schedule_draw(next);
+        }
         if self.scene.is_empty() {
             if self.surface.take().is_some() {
                 debug!("Overlay surface closed: nothing to show");
@@ -317,14 +402,45 @@ impl OverlayState {
             &self.scene,
             self.started.elapsed(),
         );
+        if !matches!(outcome, FrameOutcome::Lost) {
+            self.lost_surfaces = 0;
+        }
         match outcome {
             FrameOutcome::Drawn(next) if next <= MAX_REPAINT_DELAY => self.schedule_draw(next),
             FrameOutcome::Drawn(_) => {}
             FrameOutcome::Skipped => self.schedule_draw(RETRY_DELAY),
             FrameOutcome::Lost => {
                 self.surface = None;
-                self.schedule_draw(RETRY_DELAY);
+                self.lost_surfaces += 1;
+                if self.lost_surfaces >= MAX_LOST_SURFACES {
+                    error!(
+                        "The overlay lost {MAX_LOST_SURFACES} surfaces in a row; stopping it, as \
+                         the GPU no longer draws on them"
+                    );
+                    self.signal.stop();
+                } else {
+                    self.schedule_draw(RETRY_DELAY);
+                }
             }
+        }
+    }
+
+    /// Takes in what the overlay thread was told.
+    fn receive(&mut self, message: Message) {
+        match message {
+            Message::Ui(ui) => self.ui = ui,
+            Message::Rewards(rewards) => {
+                // The scan thread and the main window both send rewards; never go back to an
+                // older scan.
+                if self
+                    .rewards
+                    .as_ref()
+                    .is_none_or(|shown| rewards.at >= shown.at)
+                {
+                    self.rewards = Some(rewards);
+                }
+            }
+            Message::Status => {}
         }
     }
 

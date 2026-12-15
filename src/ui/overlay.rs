@@ -1,5 +1,5 @@
 use eframe::egui;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{
     capture::monitors::XMonitor,
@@ -36,7 +36,12 @@ pub struct Reward {
 #[derive(Clone, Debug)]
 pub struct RewardScan {
     pub rewards: Vec<Reward>,
+    /// When the scan found them; the reward overlay times out from here.
+    pub at: Instant,
 }
+
+/// How long the reward cards stay over the game after a scan.
+pub const REWARD_OVERLAY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default)]
 pub struct OverlayState {
@@ -49,9 +54,10 @@ impl OverlayState {
         Self::default()
     }
 
-    pub fn set_rewards(&mut self, rewards: Vec<Reward>) {
+    /// Shows `rewards`, found by a scan at `at`.
+    pub fn set_rewards(&mut self, rewards: Vec<Reward>, at: Instant) {
         self.rewards = rewards;
-        self.last_update = Some(Instant::now());
+        self.last_update = Some(at);
     }
 }
 
@@ -158,10 +164,83 @@ impl OverlayScene {
     }
 }
 
-/// Draws overlays somewhere other than in egui viewports, such as a Wayland layer surface.
-pub trait OverlaySink {
-    /// Shows `scene` from now on, in place of the scene shown before.
-    fn show(&self, scene: OverlayScene);
+/// What the main window decides about the overlays, for an [`OverlaySink`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverlayUi {
+    /// Whether the overlays are on.
+    pub enabled: bool,
+    /// The Snap-it tile labels, while they are shown.
+    pub snapit: Option<SnapLabels>,
+    /// The monitor the game is on. `None` if it is not known.
+    pub monitor: Option<XMonitor>,
+}
+
+/// The rewards of one scan, for an [`OverlaySink`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownRewards {
+    pub rewards: Vec<Reward>,
+    /// When the scan found them. Rewards of an older scan never replace these.
+    pub at: Instant,
+}
+
+/// Draws the overlays somewhere other than in egui viewports, such as on a Wayland layer
+/// surface, without waiting for the main window's frames: a hidden main window gets them late.
+///
+/// The sink follows the scan status by itself. The scan thread sends it the rewards the moment
+/// it finds them, and the main window sends the rest.
+pub trait OverlaySink: Send + Sync {
+    /// Uses `ui` from now on.
+    fn set_ui(&self, ui: OverlayUi);
+    /// Shows `rewards` until [`REWARD_OVERLAY_TIMEOUT`] after their scan, unless they are older
+    /// than the rewards shown now.
+    fn show_rewards(&self, rewards: ShownRewards);
+    /// Whether the sink still draws. Once it stops, it does not start again.
+    fn is_alive(&self) -> bool;
+}
+
+/// What the overlays show at `now`, and how long until that changes by itself (such as the
+/// countdown moving or the rewards timing out). `status` is the scan status at `now`.
+#[cfg_attr(
+    all(
+        not(test),
+        not(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))
+    ),
+    expect(
+        dead_code,
+        reason = "only the Wayland layer-shell overlay and the tests use it"
+    )
+)]
+pub fn compose_scene(
+    ui: &OverlayUi,
+    rewards: Option<&ShownRewards>,
+    status: StatusView,
+    now: Instant,
+) -> (OverlayScene, Option<Duration>) {
+    if !ui.enabled {
+        return (OverlayScene::default(), None);
+    }
+    let mut next = status.next_change;
+    let status = status.shows_in_game().then_some(status);
+    let rewards = rewards
+        .and_then(|shown| {
+            let remaining =
+                REWARD_OVERLAY_TIMEOUT.checked_sub(now.saturating_duration_since(shown.at))?;
+            (!remaining.is_zero() && !shown.rewards.is_empty()).then_some((shown, remaining))
+        })
+        .map_or_else(Vec::new, |(shown, remaining)| {
+            next = Some(next.map_or(remaining, |next| next.min(remaining)));
+            shown.rewards.clone()
+        });
+    let scene = OverlayScene {
+        status,
+        rewards,
+        snapit: ui.snapit.clone(),
+        monitor: ui.monitor.clone(),
+    };
+    (scene, next)
 }
 
 /// Where a point in X pixels is on a surface of size `screen` (in points) that covers
@@ -451,6 +530,80 @@ mod tests {
         );
     }
 
+    fn status(stage: crate::ui::state::ScanStage, next_change: Option<Duration>) -> StatusView {
+        StatusView {
+            stage,
+            tone: Tone::Neutral,
+            glyph: "",
+            label: String::new(),
+            detail: String::new(),
+            countdown: None,
+            next_change,
+        }
+    }
+
+    fn reward(name: &str) -> Reward {
+        Reward {
+            name: name.to_string(),
+            item_name: name.to_string(),
+            ownership: None,
+            platinum: 1.0,
+            ducats: 0,
+            is_best: false,
+            set_info: String::new(),
+            slot: 0,
+        }
+    }
+
+    #[test]
+    fn scene_shows_rewards_until_they_time_out() {
+        use crate::ui::state::ScanStage;
+        let ui = OverlayUi {
+            enabled: true,
+            ..OverlayUi::default()
+        };
+        let at = Instant::now();
+        let shown = ShownRewards {
+            rewards: vec![reward("Forma Blueprint")],
+            at,
+        };
+        let waiting = status(ScanStage::Waiting, None);
+
+        let (scene, next) = compose_scene(&ui, Some(&shown), waiting.clone(), at);
+        assert_eq!(scene.rewards, shown.rewards);
+        assert_eq!(scene.status, None);
+        assert_eq!(next, Some(REWARD_OVERLAY_TIMEOUT));
+
+        let later = at + Duration::from_secs(4);
+        let (_, next) = compose_scene(&ui, Some(&shown), waiting.clone(), later);
+        assert_eq!(next, Some(Duration::from_secs(6)));
+
+        let expired = at + REWARD_OVERLAY_TIMEOUT;
+        let (scene, next) = compose_scene(&ui, Some(&shown), waiting, expired);
+        assert!(scene.is_empty());
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn scene_follows_the_status_and_the_switch() {
+        use crate::ui::state::ScanStage;
+        let mut ui = OverlayUi {
+            enabled: true,
+            ..OverlayUi::default()
+        };
+        let now = Instant::now();
+        let scanning = status(ScanStage::Scanning, Some(Duration::from_millis(100)));
+
+        let (scene, next) = compose_scene(&ui, None, scanning.clone(), now);
+        assert_eq!(scene.status, Some(scanning.clone()));
+        assert_eq!(next, Some(Duration::from_millis(100)));
+
+        ui.enabled = false;
+        let (scene, next) = compose_scene(&ui, None, scanning, now);
+        assert!(scene.is_empty());
+        assert_eq!(next, None);
+    }
+
     #[test]
     fn test_set_rewards() {
         let mut state = OverlayState::new();
@@ -464,7 +617,7 @@ mod tests {
             set_info: "".to_string(),
             slot: 0,
         }];
-        state.set_rewards(rewards.clone());
+        state.set_rewards(rewards.clone(), Instant::now());
         assert_eq!(state.rewards, rewards);
     }
 
