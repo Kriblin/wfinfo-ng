@@ -2,6 +2,7 @@ use eframe::egui;
 use std::time::Instant;
 
 use crate::{
+    capture::monitors::XMonitor,
     database::Database,
     inventory::Ownership,
     ui::{
@@ -122,8 +123,19 @@ pub struct OverlayScene {
     pub status: Option<StatusView>,
     /// The reward cards; empty when none are shown.
     pub rewards: Vec<Reward>,
-    /// The Snap-it tile labels and the top-left corner of the inventory they label, in points.
-    pub snapit: Option<(egui::Pos2, Vec<TileLabel>)>,
+    /// The Snap-it tile labels.
+    pub snapit: Option<SnapLabels>,
+    /// The monitor the game is on, where the overlays go. `None` if it is not known.
+    pub monitor: Option<XMonitor>,
+}
+
+/// Snap-it tile labels at their place on the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapLabels {
+    /// The labels, positioned in X pixels (the coordinates of [`XMonitor`]).
+    pub labels: Vec<TileLabel>,
+    /// X pixels per point of the capture, to place the labels when the monitor is not known.
+    pub scale: f32,
 }
 
 impl OverlayScene {
@@ -152,7 +164,27 @@ pub trait OverlaySink {
     fn show(&self, scene: OverlayScene);
 }
 
+/// Where a point in X pixels is on a surface of size `screen` (in points) that covers
+/// `monitor`. Without a monitor, the surface is taken to start at the X origin, at `scale` X
+/// pixels per point.
+fn to_surface(
+    point: egui::Pos2,
+    monitor: Option<&XMonitor>,
+    screen: egui::Vec2,
+    scale: f32,
+) -> egui::Pos2 {
+    match monitor.filter(|monitor| monitor.width > 0 && monitor.height > 0) {
+        Some(monitor) => egui::pos2(
+            (point.x - monitor.x as f32) * screen.x / monitor.width as f32,
+            (point.y - monitor.y as f32) * screen.y / monitor.height as f32,
+        ),
+        None => (point.to_vec2() / scale.max(0.1)).to_pos2(),
+    }
+}
+
 /// Draws `scene` on a surface that covers a whole monitor of size `screen`, in points.
+/// `monitor` is the game's monitor when the surface is on it, and `None` when the surface is on
+/// some other output (such as when the game's monitor is not known).
 ///
 /// The areas do not fade in: the surface is drawn only when the scene changes or egui asks, so a
 /// fade would only add frames.
@@ -163,15 +195,20 @@ pub trait OverlaySink {
     )),
     expect(dead_code, reason = "only the Wayland layer-shell overlay uses it")
 )]
-pub fn draw_scene(ui: &mut egui::Ui, scene: &OverlayScene, screen: egui::Vec2) {
+pub fn draw_scene(
+    ui: &mut egui::Ui,
+    scene: &OverlayScene,
+    screen: egui::Vec2,
+    monitor: Option<&XMonitor>,
+) {
     let ctx = ui.ctx().clone();
 
-    if let Some((origin, labels)) = &scene.snapit {
-        let offset = origin.to_vec2();
-        let placed: Vec<TileLabel> = labels
+    if let Some(snapit) = &scene.snapit {
+        let placed: Vec<TileLabel> = snapit
+            .labels
             .iter()
             .map(|label| TileLabel {
-                position: label.position + offset,
+                position: to_surface(label.position, monitor, screen, snapit.scale),
                 ..label.clone()
             })
             .collect();
@@ -362,10 +399,56 @@ mod tests {
     fn empty_scene_is_empty() {
         assert!(OverlayScene::default().is_empty());
         let scene = OverlayScene {
-            snapit: Some((egui::Pos2::ZERO, Vec::new())),
+            snapit: Some(SnapLabels {
+                labels: Vec::new(),
+                scale: 1.0,
+            }),
             ..OverlayScene::default()
         };
         assert!(!scene.is_empty());
+        // Knowing the monitor alone shows nothing.
+        let scene = OverlayScene {
+            monitor: Some(XMonitor {
+                name: "DP-1".to_string(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }),
+            ..OverlayScene::default()
+        };
+        assert!(scene.is_empty());
+    }
+
+    #[test]
+    fn x_pixels_map_onto_the_monitor_surface() {
+        let right = XMonitor {
+            name: "HDMI-A-1".to_string(),
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let screen = egui::vec2(1920.0, 1080.0);
+        assert_eq!(
+            to_surface(egui::pos2(2020.0, 50.0), Some(&right), screen, 1.0),
+            egui::pos2(100.0, 50.0)
+        );
+        // XWayland at 2x physical pixels, surface in logical points.
+        let scaled = XMonitor {
+            width: 3840,
+            height: 2160,
+            x: 0,
+            ..right
+        };
+        assert_eq!(
+            to_surface(egui::pos2(200.0, 100.0), Some(&scaled), screen, 2.0),
+            egui::pos2(100.0, 50.0)
+        );
+        assert_eq!(
+            to_surface(egui::pos2(200.0, 100.0), None, screen, 2.0),
+            egui::pos2(100.0, 50.0)
+        );
     }
 
     #[test]

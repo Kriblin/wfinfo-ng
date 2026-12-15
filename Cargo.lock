@@ -6142,6 +6142,7 @@ dependencies = [
  "winit",
  "xberg-tesseract",
  "xcap",
+ "xcb",
 ]
 
 [[package]]

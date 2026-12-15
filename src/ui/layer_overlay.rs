@@ -3,8 +3,9 @@
 //! Wayland gives no window a position or a place above the others, so the overlay viewports
 //! (see `overlay_viewport` in `main_window`) only work on X11. A layer surface on the overlay
 //! layer stays above fullscreen windows, including the game under XWayland. This module covers
-//! one output with one transparent, click-through layer surface while there is something to
-//! show, and none otherwise, so the game can be scanned out directly. It draws the whole
+//! the game's output with one transparent, click-through layer surface while there is something
+//! to show, and none otherwise, so the game can be scanned out directly. The game's output is the
+//! Wayland output named like the game's XWayland monitor (see [`crate::capture::monitors`]). It draws the whole
 //! [`OverlayScene`] with its own egui context and wgpu renderer, on its own thread with its own
 //! Wayland connection, so it does not depend on how the main window is shown.
 //!
@@ -53,9 +54,12 @@ use wayland_client::{
     protocol::{wl_output, wl_surface},
 };
 
-use crate::ui::{
-    overlay::{OverlayScene, OverlaySink, draw_scene},
-    theme,
+use crate::{
+    capture::monitors::XMonitor,
+    ui::{
+        overlay::{OverlayScene, OverlaySink, draw_scene},
+        theme,
+    },
 };
 
 /// How long to wait before drawing again after a frame could not be drawn.
@@ -234,6 +238,9 @@ struct OverlaySurface {
     output_scale: u32,
     /// The scale drawn at: the output scale, lower if the buffer would be too large.
     buffer_scale: u32,
+    /// The game's monitor, if the surface is on its output; `None` if the compositor chose the
+    /// output.
+    monitor: Option<XMonitor>,
 }
 
 /// What happened to one frame.
@@ -280,8 +287,23 @@ impl OverlayState {
             }
             return;
         }
+        // On the game's output if the compositor has it, wherever the compositor likes otherwise.
+        let output = self.scene.monitor.as_ref().and_then(|monitor| {
+            self.output_named(&monitor.name)
+                .map(|output| (output, monitor))
+        });
+        let placed = output.as_ref().map(|(_, monitor)| (*monitor).clone());
+        if self
+            .surface
+            .as_ref()
+            .is_some_and(|surface| surface.monitor != placed)
+        {
+            debug!("Overlay surface moves to {placed:?}");
+            self.surface = None;
+        }
         let Some(surface) = &mut self.surface else {
-            if let Err(error) = self.open_surface() {
+            let output = output.map(|(output, _)| output);
+            if let Err(error) = self.open_surface(output.as_ref(), placed) {
                 warn!("Cannot open the overlay surface: {error:#}");
                 self.schedule_draw(REOPEN_DELAY);
             }
@@ -306,15 +328,30 @@ impl OverlayState {
         }
     }
 
-    /// Creates the layer surface. It is shown once it is configured and drawn on.
-    fn open_surface(&mut self) -> anyhow::Result<()> {
+    /// The Wayland output called `name`, if there is one.
+    fn output_named(&self, name: &str) -> Option<wl_output::WlOutput> {
+        self.output.outputs().find(|output| {
+            self.output
+                .info(output)
+                .and_then(|info| info.name)
+                .is_some_and(|output_name| output_name == name)
+        })
+    }
+
+    /// Creates the layer surface on `output` (the game's `monitor`), or on an output the
+    /// compositor chooses. It is shown once it is configured and drawn on.
+    fn open_surface(
+        &mut self,
+        output: Option<&wl_output::WlOutput>,
+        monitor: Option<XMonitor>,
+    ) -> anyhow::Result<()> {
         let surface = Surface::new(&self.compositor, &self.qh).context("wl_surface")?;
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             surface,
             Layer::Overlay,
             Some("wfinfo-rs"),
-            None,
+            output,
         );
         // The whole output: anchored to every edge with no size of its own.
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -336,6 +373,7 @@ impl OverlayState {
             size: None,
             output_scale: 1,
             buffer_scale: 1,
+            monitor,
         });
         Ok(())
     }
@@ -362,6 +400,13 @@ impl OverlayState {
             .set_buffer_scale(i32::try_from(surface.buffer_scale).unwrap_or(1));
         surface.config = self.gpu.configure(&surface.target, physical);
         self.schedule_draw(Duration::ZERO);
+    }
+
+    /// Places the surface again, as the game's output may have come or gone.
+    fn outputs_changed(&mut self) {
+        if !self.scene.is_empty() {
+            self.schedule_draw(Duration::ZERO);
+        }
     }
 
     /// Whether `layer` is the surface shown now, as events for closed surfaces can still come.
@@ -415,7 +460,9 @@ fn draw_frame(
         .or_default()
         .native_pixels_per_point = Some(pixels_per_point);
 
-    let output = egui.run_ui(input, |ui| draw_scene(ui, scene, screen));
+    let output = egui.run_ui(input, |ui| {
+        draw_scene(ui, scene, screen, surface.monitor.as_ref());
+    });
     let next = output
         .viewport_output
         .get(&egui::ViewportId::ROOT)
@@ -689,6 +736,7 @@ impl OutputHandler for OverlayState {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.outputs_changed();
     }
 
     fn update_output(
@@ -697,6 +745,7 @@ impl OutputHandler for OverlayState {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.outputs_changed();
     }
 
     fn output_destroyed(
@@ -705,11 +754,13 @@ impl OutputHandler for OverlayState {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.outputs_changed();
     }
 }
 
 impl LayerShellHandler for OverlayState {
-    /// The output went away, for example. A new surface is opened on another output.
+    /// The output went away, for example. A new surface is opened on the game's output, or
+    /// another one.
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         if !self.is_current(layer) {
             return;

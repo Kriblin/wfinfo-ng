@@ -12,7 +12,10 @@ use eframe::egui;
 use log::debug;
 
 use crate::{
-    capture::source::find_window_by_title,
+    capture::{
+        monitors::{XMonitor, monitor_of_rect, x_monitors},
+        source::find_window_by_title,
+    },
     config::{CaptureMode, Config},
     database::Database,
     market::MarketHandle,
@@ -22,11 +25,13 @@ use crate::{
         market::MarketApp,
         overlay::{
             OverlayScene, OverlaySink, OverlayState, REWARD_OVERLAY_POSITION, RewardScan,
-            STATUS_PILL_SIZE, draw_reward_list, draw_reward_overlay, overlay_size,
+            STATUS_PILL_SIZE, SnapLabels, draw_reward_list, draw_reward_overlay, overlay_size,
             refresh_ownership, status_pill_position,
         },
         settings::SettingsApp,
-        snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
+        snapit::{
+            SnapCapture, SnapItApp, TileLabel, draw_tile_labels, overlay_bounds, tile_labels,
+        },
         state::{
             InventoryState, LastCaptureState, MainUiState, ScanStatus, StatusView,
             WindowCaptureState, WindowTitleState,
@@ -69,6 +74,8 @@ pub struct MainApp {
     last_window_check: std::time::Instant,
     /// Draws the overlays in place of egui viewports, such as on a Wayland layer surface.
     overlay_sink: Option<Box<dyn OverlaySink>>,
+    /// The monitor the game is on, for the overlay sink; checked with the window.
+    game_monitor: Option<XMonitor>,
 }
 
 /// A transparent, click-through window that stays above the game.
@@ -91,6 +98,47 @@ fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
 
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The monitors of the X server, or none if they cannot be listed.
+fn list_monitors() -> Vec<XMonitor> {
+    x_monitors().unwrap_or_else(|error| {
+        debug!("Cannot list the monitors: {error:#}");
+        Vec::new()
+    })
+}
+
+/// The monitor with most of the game `window`, in window capture mode.
+fn monitor_of_window(window: &xcap::Window) -> Option<XMonitor> {
+    let rect = (
+        window.x().ok()?,
+        window.y().ok()?,
+        window.width().ok()?,
+        window.height().ok()?,
+    );
+    monitor_of_rect(&list_monitors(), rect).cloned()
+}
+
+/// The first monitor, which monitor capture mode captures.
+fn first_monitor() -> Option<XMonitor> {
+    list_monitors().into_iter().next()
+}
+
+/// Places the Snap-it `labels` of `capture` on the screen, in X pixels.
+fn snap_labels_on_screen(capture: &SnapCapture, labels: Vec<TileLabel>) -> SnapLabels {
+    let origin = &capture.origin;
+    let scale = origin.scale.max(0.1);
+    let offset = egui::vec2(origin.x as f32, origin.y as f32);
+    SnapLabels {
+        labels: labels
+            .into_iter()
+            .map(|label| TileLabel {
+                position: (label.position.to_vec2() * scale + offset).to_pos2(),
+                ..label
+            })
+            .collect(),
+        scale,
+    }
+}
 
 /// A secondary window of the app, such as the inventory.
 struct ToolWindow<A> {
@@ -216,6 +264,7 @@ impl MainApp {
             inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
             overlay_sink: None,
+            game_monitor: None,
         }
     }
 
@@ -573,7 +622,7 @@ impl MainApp {
             let labels = self
                 .inventory
                 .read(|inventory| tile_labels(capture, inventory, &self.database));
-            Some((overlay_bounds(capture).0, labels))
+            Some(snap_labels_on_screen(capture, labels))
         } else {
             None
         };
@@ -585,6 +634,7 @@ impl MainApp {
                 Vec::new()
             },
             snapit,
+            monitor: self.game_monitor.clone(),
         }
     }
 
@@ -665,10 +715,24 @@ impl eframe::App for MainApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let check_interval = Duration::from_secs(3);
         let elapsed = self.last_window_check.elapsed();
-        if self.capture_mode == CaptureMode::Window {
+        // The game's monitor is only needed by the overlay sink; in monitor mode it is the
+        // only reason to check.
+        if self.capture_mode == CaptureMode::Window || self.overlay_sink.is_some() {
             if elapsed >= check_interval {
-                let current_title = self.window_title_state.get();
-                find_window_by_title(&current_title, &self.window_capture_state);
+                let window = (self.capture_mode == CaptureMode::Window).then(|| {
+                    let current_title = self.window_title_state.get();
+                    find_window_by_title(&current_title, &self.window_capture_state)
+                });
+                if self.overlay_sink.is_some() {
+                    let monitor = match &window {
+                        Some(window) => window.as_ref().and_then(monitor_of_window),
+                        None => first_monitor(),
+                    };
+                    if monitor != self.game_monitor {
+                        debug!("Game monitor: {monitor:?}");
+                        self.game_monitor = monitor;
+                    }
+                }
                 self.last_window_check = std::time::Instant::now();
                 ctx.request_repaint_after(check_interval);
             } else {
