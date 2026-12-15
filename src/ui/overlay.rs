@@ -38,6 +38,18 @@ pub struct RewardScan {
     pub rewards: Vec<Reward>,
     /// When the scan found them; the reward overlay times out from here.
     pub at: Instant,
+    /// Where their cards go on the screen.
+    pub placement: RewardPlacement,
+}
+
+/// Where the reward cards go on the screen: each below the name of its reward.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RewardPlacement {
+    /// The top centre of each reward's card, in the order of the rewards, in X pixels (the
+    /// coordinates of [`XMonitor`]).
+    pub anchors: Vec<egui::Pos2>,
+    /// X pixels per point of the capture, to place the cards when the monitor is not known.
+    pub scale: f32,
 }
 
 /// How long the reward cards stay over the game after a scan.
@@ -46,6 +58,7 @@ pub const REWARD_OVERLAY_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Default)]
 pub struct OverlayState {
     pub rewards: Vec<Reward>,
+    pub placement: RewardPlacement,
     pub last_update: Option<Instant>,
 }
 
@@ -54,9 +67,10 @@ impl OverlayState {
         Self::default()
     }
 
-    /// Shows `rewards`, found by a scan at `at`.
-    pub fn set_rewards(&mut self, rewards: Vec<Reward>, at: Instant) {
+    /// Shows `rewards`, found by a scan at `at`, with their cards at `placement`.
+    pub fn set_rewards(&mut self, rewards: Vec<Reward>, placement: RewardPlacement, at: Instant) {
         self.rewards = rewards;
+        self.placement = placement;
         self.last_update = Some(at);
     }
 }
@@ -73,52 +87,62 @@ pub fn refresh_ownership(rewards: &mut [Reward], database: &Database, inventory:
 /// Width of one reward card, in points.
 pub const REWARD_CARD_WIDTH: f32 = 200.0;
 
-/// The reward cards drawn over the game.
-pub fn draw_overlay(ui: &mut egui::Ui, rewards: &[Reward]) {
-    if rewards.is_empty() {
-        return;
-    }
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for (index, reward) in rewards.iter().enumerate() {
-            ui.push_id(index, |ui| {
-                reward_card(ui, reward, RewardListStyle::Overlay, None);
-            });
-        }
-    });
-}
+/// Height an overlay reward card takes at most, in points.
+pub const REWARD_CARD_HEIGHT: f32 = 240.0;
 
-/// Size of the overlay window for `count` reward cards.
-pub fn overlay_size(count: usize) -> egui::Vec2 {
-    egui::vec2(
-        count.max(1) as f32 * (REWARD_CARD_WIDTH + 8.0) + 16.0,
-        240.0,
-    )
-}
+/// Space between two overlay reward cards, in points.
+const REWARD_CARD_GAP: f32 = 8.0;
 
 /// Size of the status pill over the game.
 pub const STATUS_PILL_SIZE: egui::Vec2 = egui::vec2(400.0, 44.0);
 
-/// Top-left corner of the reward cards over the game.
-pub const REWARD_OVERLAY_POSITION: egui::Pos2 = egui::pos2(0.0, 0.0);
-
-/// Margin around the reward cards, inside the overlay.
-const REWARD_OVERLAY_MARGIN: i8 = 8;
-
-/// Where the status pill goes: centred at the top, but right of the widest reward overlay so it
-/// never covers a card, and inside the monitor.
+/// Where the status pill goes: centred at the top, inside the monitor.
 pub fn status_pill_position(monitor: egui::Vec2) -> egui::Pos2 {
-    let centred = (monitor.x - STATUS_PILL_SIZE.x) / 2.0;
-    let clear_of_rewards = REWARD_OVERLAY_POSITION.x + overlay_size(4).x + 16.0;
-    let last_on_screen = (monitor.x - STATUS_PILL_SIZE.x - 16.0).max(0.0);
-    egui::pos2(centred.max(clear_of_rewards).min(last_on_screen), 16.0)
+    egui::pos2(((monitor.x - STATUS_PILL_SIZE.x) / 2.0).max(0.0), 16.0)
 }
 
-/// Draws the reward cards with their margin, as the reward overlay shows them.
-pub fn draw_reward_overlay(ui: &mut egui::Ui, rewards: &[Reward]) {
-    egui::Frame::NONE
-        .inner_margin(REWARD_OVERLAY_MARGIN)
-        .show(ui, |ui| draw_overlay(ui, rewards));
+/// The top-left corner of each reward card, for cards whose top centres are at `anchors`
+/// (in points, from left to right), inside `screen`.
+///
+/// At a small in-game UI scale the reward names are closer together than the cards are wide:
+/// then the cards are spread evenly around the middle of the anchors so they don't overlap.
+pub fn card_positions(anchors: &[egui::Pos2], screen: egui::Rect) -> Vec<egui::Pos2> {
+    let step = REWARD_CARD_WIDTH + REWARD_CARD_GAP;
+    let crowded = anchors.windows(2).any(|pair| pair[1].x - pair[0].x < step);
+    let middle = anchors.iter().map(|anchor| anchor.x).sum::<f32>() / anchors.len().max(1) as f32;
+    let first = middle - (anchors.len().saturating_sub(1)) as f32 * step / 2.0;
+    anchors
+        .iter()
+        .enumerate()
+        .map(|(index, anchor)| {
+            let centre = if crowded {
+                first + index as f32 * step
+            } else {
+                anchor.x
+            };
+            let left = centre - REWARD_CARD_WIDTH / 2.0;
+            let right_most = (screen.max.x - REWARD_CARD_WIDTH).max(screen.min.x);
+            let top_most = (screen.max.y - REWARD_CARD_HEIGHT).max(screen.min.y);
+            egui::pos2(
+                left.clamp(screen.min.x, right_most),
+                anchor.y.clamp(screen.min.y, top_most),
+            )
+        })
+        .collect()
+}
+
+/// Draws each of `rewards` as an overlay card with its top-left corner at the matching
+/// position, in the coordinates of `ui`.
+pub fn draw_placed_rewards(ui: &mut egui::Ui, rewards: &[Reward], positions: &[egui::Pos2]) {
+    for (index, (reward, position)) in rewards.iter().zip(positions).enumerate() {
+        let rect =
+            egui::Rect::from_min_size(*position, egui::vec2(REWARD_CARD_WIDTH, REWARD_CARD_HEIGHT));
+        ui.push_id(index, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                reward_card(ui, reward, RewardListStyle::Overlay, None);
+            });
+        });
+    }
 }
 
 /// Everything drawn over the game at one time, for a backend that draws all overlays on one
@@ -129,6 +153,8 @@ pub struct OverlayScene {
     pub status: Option<StatusView>,
     /// The reward cards; empty when none are shown.
     pub rewards: Vec<Reward>,
+    /// Where the reward cards go.
+    pub reward_placement: RewardPlacement,
     /// The Snap-it tile labels.
     pub snapit: Option<SnapLabels>,
     /// The monitor the game is on, where the overlays go. `None` if it is not known.
@@ -179,6 +205,8 @@ pub struct OverlayUi {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownRewards {
     pub rewards: Vec<Reward>,
+    /// Where their cards go on the screen.
+    pub placement: RewardPlacement,
     /// When the scan found them. Rewards of an older scan never replace these.
     pub at: Instant,
 }
@@ -224,19 +252,20 @@ pub fn compose_scene(
     }
     let mut next = status.next_change;
     let status = status.shows_in_game().then_some(status);
-    let rewards = rewards
+    let (rewards, reward_placement) = rewards
         .and_then(|shown| {
             let remaining =
                 REWARD_OVERLAY_TIMEOUT.checked_sub(now.saturating_duration_since(shown.at))?;
             (!remaining.is_zero() && !shown.rewards.is_empty()).then_some((shown, remaining))
         })
-        .map_or_else(Vec::new, |(shown, remaining)| {
+        .map_or_else(Default::default, |(shown, remaining)| {
             next = Some(next.map_or(remaining, |next| next.min(remaining)));
-            shown.rewards.clone()
+            (shown.rewards.clone(), shown.placement.clone())
         });
     let scene = OverlayScene {
         status,
         rewards,
+        reward_placement,
         snapit: ui.snapit.clone(),
         monitor: ui.monitor.clone(),
     };
@@ -295,11 +324,24 @@ pub fn draw_scene(
     }
 
     if !scene.rewards.is_empty() {
+        let placement = &scene.reward_placement;
+        let anchors: Vec<egui::Pos2> = placement
+            .anchors
+            .iter()
+            .map(|anchor| to_surface(*anchor, monitor, screen, placement.scale))
+            .collect();
+        let positions = card_positions(
+            &anchors,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, screen),
+        );
+        // One area over the whole surface, so the cards are drawn above the Snap-it labels.
         egui::Area::new(egui::Id::unique("wfinfo-overlay-rewards"))
-            .fixed_pos(REWARD_OVERLAY_POSITION)
+            .fixed_pos(egui::Pos2::ZERO)
             .fade_in(false)
             .interactable(false)
-            .show(&ctx, |ui| draw_reward_overlay(ui, &scene.rewards));
+            .show(&ctx, |ui| {
+                draw_placed_rewards(ui, &scene.rewards, &positions);
+            });
     }
 
     if let Some(view) = &scene.status {
@@ -465,13 +507,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_pill_stays_clear_of_rewards_and_on_screen() {
+    fn status_pill_is_centred_on_screen() {
         let wide = status_pill_position(egui::vec2(2560.0, 1440.0));
         assert_eq!(wide, egui::pos2((2560.0 - STATUS_PILL_SIZE.x) / 2.0, 16.0));
+        let tiny = status_pill_position(egui::vec2(300.0, 200.0));
+        assert_eq!(tiny.x, 0.0);
+    }
 
-        let narrow = status_pill_position(egui::vec2(1280.0, 720.0));
-        // Too narrow to clear the cards: the pill stays inside the monitor.
-        assert_eq!(narrow.x, 1280.0 - STATUS_PILL_SIZE.x - 16.0);
+    #[test]
+    fn cards_hang_centred_below_their_anchors() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let anchors = [egui::pos2(597.0, 491.0), egui::pos2(839.0, 491.0)];
+        let positions = card_positions(&anchors, screen);
+        assert_eq!(
+            positions,
+            vec![egui::pos2(497.0, 491.0), egui::pos2(739.0, 491.0)]
+        );
+    }
+
+    #[test]
+    fn crowded_cards_are_spread_around_their_middle() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        // Half UI scale: the names are 121 px apart, the cards 208.
+        let anchors: Vec<_> = (0..4)
+            .map(|index| egui::pos2(778.5 + 121.0 * index as f32, 515.0))
+            .collect();
+        let positions = card_positions(&anchors, screen);
+        let step = REWARD_CARD_WIDTH + REWARD_CARD_GAP;
+        for pair in positions.windows(2) {
+            assert_eq!(pair[1].x - pair[0].x, step);
+        }
+        // Still centred where the names are.
+        let middle = (positions[0].x + positions[3].x) / 2.0 + REWARD_CARD_WIDTH / 2.0;
+        assert_eq!(middle, 960.0);
+    }
+
+    #[test]
+    fn cards_stay_on_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
+        let positions = card_positions(&[egui::pos2(20.0, 500.0)], screen);
+        assert_eq!(positions, vec![egui::pos2(0.0, 600.0 - REWARD_CARD_HEIGHT)]);
     }
 
     #[test]
@@ -565,12 +640,17 @@ mod tests {
         let at = Instant::now();
         let shown = ShownRewards {
             rewards: vec![reward("Forma Blueprint")],
+            placement: RewardPlacement {
+                anchors: vec![egui::pos2(960.0, 491.0)],
+                scale: 1.0,
+            },
             at,
         };
         let waiting = status(ScanStage::Waiting, None);
 
         let (scene, next) = compose_scene(&ui, Some(&shown), waiting.clone(), at);
         assert_eq!(scene.rewards, shown.rewards);
+        assert_eq!(scene.reward_placement, shown.placement);
         assert_eq!(scene.status, None);
         assert_eq!(next, Some(REWARD_OVERLAY_TIMEOUT));
 
@@ -617,7 +697,7 @@ mod tests {
             set_info: "".to_string(),
             slot: 0,
         }];
-        state.set_rewards(rewards.clone(), Instant::now());
+        state.set_rewards(rewards.clone(), RewardPlacement::default(), Instant::now());
         assert_eq!(state.rewards, rewards);
     }
 

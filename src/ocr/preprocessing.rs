@@ -19,18 +19,77 @@ const RATIO_MID_LOW: f32 = 0.24;
 const RATIO_MID_HIGH: f32 = 0.26;
 const RATIO_BOT: f32 = 0.007;
 
-/// Extracts reward box images from the screenshot.
-pub fn extract_parts(image: &DynamicImage, theme: &Theme) -> Vec<DynamicImage> {
-    let screen_scaling = get_screen_scaling(image.width(), image.height());
-    let height = image.height() as f32;
+/// The area around the reward names and the in-game UI scale the names were found at.
+struct RewardBand {
+    /// The area around the reward names, cut from the screenshot at `top`.
+    prefilter: DynamicImage,
+    top: u32,
+    /// The screenshot's size relative to 1920x1080.
+    screen_scaling: f32,
+    /// The in-game UI scale, from 0.5 to 0.99.
+    ui_scaling: f32,
+}
 
+/// Finds the band of reward names in the screenshot and the UI scale they are drawn at.
+fn find_reward_band(image: &DynamicImage, theme: &Theme) -> RewardBand {
+    let screen_scaling = get_screen_scaling(image.width(), image.height());
     let (most_top, most_bot, most_left, most_width) =
         calculate_prefilter_bounds(image.width(), image.height(), screen_scaling);
-
     let prefilter = image.crop_imm(most_left, most_top, most_width, most_bot - most_top);
-
     let rows = calculate_row_histogram(&prefilter, theme);
-    let scaling = find_best_scaling(prefilter.height(), prefilter.width(), &rows, screen_scaling);
+    let ui_scaling =
+        find_best_scaling(prefilter.height(), prefilter.width(), &rows, screen_scaling);
+    RewardBand {
+        prefilter,
+        top: most_top,
+        screen_scaling,
+        ui_scaling,
+    }
+}
+
+/// The in-game UI scale the reward names of the screenshot are drawn at, from 0.5 to 0.99.
+pub fn reward_ui_scaling(image: &DynamicImage, theme: &Theme) -> f32 {
+    find_reward_band(image, theme).ui_scaling
+}
+
+/// Gap between the bottom of the reward names and an overlay card below them, at 1920x1080. It
+/// clears the divider under the names and the players who picked each reward, up to four rows.
+const PIXEL_OVERLAY_GAP: f32 = 170.0;
+
+/// Where an overlay card goes for each of the `slot_count` cards (3 or 4) of a reward screen
+/// capture of `width` by `height` pixels, at in-game UI scale `ui_scaling`: the top centre just
+/// below the card's name, in the capture's pixels, from the left.
+///
+/// The cards fill a band of [`PIXEL_REWARD_WIDTH`] centred horizontally, each a quarter of it;
+/// three cards are centred, half a card in, as [`extract_parts`] cuts them. The names end
+/// `PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT` above the middle of the screen.
+pub fn reward_card_anchors(
+    width: u32,
+    height: u32,
+    slot_count: usize,
+    ui_scaling: f32,
+) -> Vec<(f32, f32)> {
+    let scaling = get_screen_scaling(width, height) * ui_scaling;
+    let band_width = PIXEL_REWARD_WIDTH * scaling;
+    let card_width = band_width / 4.0;
+    let left = width as f32 / 2.0 - band_width / 2.0;
+    let offset = if slot_count == 3 { 0.5 } else { 0.0 };
+    let top = height as f32 / 2.0 - (PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT) * scaling
+        + PIXEL_OVERLAY_GAP * scaling;
+    (0..slot_count)
+        .map(|slot| (left + (offset + slot as f32 + 0.5) * card_width, top))
+        .collect()
+}
+
+/// Extracts reward box images from the screenshot.
+pub fn extract_parts(image: &DynamicImage, theme: &Theme) -> Vec<DynamicImage> {
+    let height = image.height() as f32;
+    let RewardBand {
+        prefilter,
+        top: most_top,
+        screen_scaling,
+        ui_scaling: scaling,
+    } = find_reward_band(image, theme);
 
     let high_scaling = if scaling < 1.0 {
         scaling + 0.01
@@ -289,6 +348,39 @@ mod tests {
         // Ultrawide: scaled by the height, centred.
         assert_eq!(reward_slot_at(3440, 1440, 4, 1720.0 - 10.0, 400.0), Some(1));
         assert_eq!(reward_slot_at(3440, 1440, 4, 1720.0 + 10.0, 400.0), Some(2));
+    }
+
+    #[test]
+    fn card_anchors_are_below_each_name() {
+        // Four cards of 242 px from x = 476, names ending at y = 459.
+        let four = reward_card_anchors(1920, 1080, 4, 1.0);
+        assert_eq!(
+            four,
+            vec![
+                (597.0, 629.0),
+                (839.0, 629.0),
+                (1081.0, 629.0),
+                (1323.0, 629.0)
+            ]
+        );
+        // Three cards are centred.
+        let three = reward_card_anchors(1920, 1080, 3, 1.0);
+        assert_eq!(three, vec![(718.0, 629.0), (960.0, 629.0), (1202.0, 629.0)]);
+        // Each anchor is inside the card `reward_slot_at` finds there.
+        for (slot, (x, _)) in four.iter().enumerate() {
+            assert_eq!(reward_slot_at(1920, 1080, 4, *x, 300.0), Some(slot));
+        }
+    }
+
+    #[test]
+    fn card_anchors_follow_the_ui_scale_and_resolution() {
+        // At half UI scale the band is half as wide and the names end closer to the middle.
+        let half = reward_card_anchors(1920, 1080, 4, 0.5);
+        assert_eq!(half[0], (778.5, 584.5));
+        assert_eq!(half[3], (1141.5, 584.5));
+        // 4K is 1080p doubled.
+        let uhd = reward_card_anchors(3840, 2160, 4, 1.0);
+        assert_eq!(uhd[0], (1194.0, 1258.0));
     }
 
     #[test]
