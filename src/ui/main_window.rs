@@ -12,7 +12,10 @@ use eframe::egui;
 use log::debug;
 
 use crate::{
-    capture::source::find_window_by_title,
+    capture::{
+        monitors::{XMonitor, monitor_of_rect, x_monitors},
+        source::find_window_by_title,
+    },
     config::{CaptureMode, Config},
     database::Database,
     market::MarketHandle,
@@ -21,11 +24,14 @@ use crate::{
         inventory::InventoryApp,
         market::MarketApp,
         overlay::{
-            OverlayState, RewardScan, draw_overlay, draw_reward_list, overlay_size,
-            refresh_ownership,
+            OverlaySink, OverlayState, OverlayUi, REWARD_OVERLAY_POSITION, REWARD_OVERLAY_TIMEOUT,
+            RewardScan, STATUS_PILL_SIZE, ShownRewards, SnapLabels, draw_reward_list,
+            draw_reward_overlay, overlay_size, refresh_ownership, status_pill_position,
         },
         settings::SettingsApp,
-        snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
+        snapit::{
+            SnapCapture, SnapItApp, TileLabel, draw_tile_labels, overlay_bounds, tile_labels,
+        },
         state::{
             InventoryState, LastCaptureState, MainUiState, ScanStatus, WindowCaptureState,
             WindowTitleState,
@@ -66,6 +72,12 @@ pub struct MainApp {
     auto_add_open: Arc<AtomicBool>,
     auto_add_app: Arc<Mutex<AutoAddApp>>,
     last_window_check: std::time::Instant,
+    /// Draws the overlays in place of egui viewports, such as on a Wayland layer surface.
+    overlay_sink: Option<Arc<dyn OverlaySink>>,
+    /// The monitor the game is on, for the overlay sink; checked with the window.
+    game_monitor: Option<XMonitor>,
+    /// Whether the user was told that the overlay sink stopped.
+    overlay_sink_failure_shown: bool,
 }
 
 /// A transparent, click-through window that stays above the game.
@@ -74,7 +86,7 @@ pub struct MainApp {
 /// window above it, so the overlay disappears as soon as the game is clicked. On X11 (which
 /// includes XWayland) the window is therefore override-redirect: the window manager leaves it
 /// alone, keeps it above all managed windows and uses its exact position. Native Wayland
-/// ignores both settings.
+/// ignores both settings; there an [`OverlaySink`] on a layer surface draws the overlays.
 fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(title)
@@ -89,19 +101,67 @@ fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Size of the status pill over the game.
-const STATUS_PILL_SIZE: egui::Vec2 = egui::vec2(400.0, 44.0);
+/// The monitors of the X server, or none if they cannot be listed.
+fn list_monitors() -> Vec<XMonitor> {
+    x_monitors().unwrap_or_else(|error| {
+        debug!("Cannot list the monitors: {error:#}");
+        Vec::new()
+    })
+}
 
-/// Top-left corner of the reward cards over the game.
-const REWARD_OVERLAY_POSITION: egui::Pos2 = egui::pos2(0.0, 0.0);
+/// The monitor with most of the game `window`, in window capture mode.
+fn monitor_of_window(window: &xcap::Window) -> Option<XMonitor> {
+    let rect = (
+        window.x().ok()?,
+        window.y().ok()?,
+        window.width().ok()?,
+        window.height().ok()?,
+    );
+    monitor_of_rect(&list_monitors(), rect).cloned()
+}
 
-/// Where the status pill goes: centred at the top, but right of the widest reward overlay so it
-/// never covers a card, and inside the monitor.
-fn status_pill_position(monitor: egui::Vec2) -> egui::Pos2 {
-    let centred = (monitor.x - STATUS_PILL_SIZE.x) / 2.0;
-    let clear_of_rewards = REWARD_OVERLAY_POSITION.x + overlay_size(4).x + 16.0;
-    let last_on_screen = (monitor.x - STATUS_PILL_SIZE.x - 16.0).max(0.0);
-    egui::pos2(centred.max(clear_of_rewards).min(last_on_screen), 16.0)
+/// The first monitor, which monitor capture mode captures.
+fn first_monitor() -> Option<XMonitor> {
+    list_monitors().into_iter().next()
+}
+
+/// Places the Snap-it `labels` of `capture` on the screen, in X pixels.
+///
+/// A window capture is in X pixels from the window's position. A monitor capture is not: xcap
+/// reports the monitor's position divided by a scale and may take the image through Wayland, so
+/// with the captured `monitor` known the image is stretched over its X area.
+fn snap_labels_on_screen(
+    capture: &SnapCapture,
+    labels: Vec<TileLabel>,
+    monitor: Option<&XMonitor>,
+) -> SnapLabels {
+    let origin = &capture.origin;
+    let scale = origin.scale.max(0.1);
+    let image = egui::vec2(
+        capture.result.image_width as f32,
+        capture.result.image_height as f32,
+    );
+    let place = |point: egui::Pos2| -> egui::Pos2 {
+        // The label's position in image pixels.
+        let pixels = point.to_vec2() * scale;
+        match monitor.filter(|_| image.x > 0.0 && image.y > 0.0) {
+            Some(monitor) => egui::pos2(
+                monitor.x as f32 + pixels.x * monitor.width as f32 / image.x,
+                monitor.y as f32 + pixels.y * monitor.height as f32 / image.y,
+            ),
+            None => (pixels + egui::vec2(origin.x as f32, origin.y as f32)).to_pos2(),
+        }
+    };
+    SnapLabels {
+        labels: labels
+            .into_iter()
+            .map(|label| TileLabel {
+                position: place(label.position),
+                ..label
+            })
+            .collect(),
+        scale,
+    }
 }
 
 /// A secondary window of the app, such as the inventory.
@@ -227,7 +287,16 @@ impl MainApp {
             inventory,
             inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
+            overlay_sink: None,
+            game_monitor: None,
+            overlay_sink_failure_shown: false,
         }
+    }
+
+    /// Draws the overlays with `sink` instead of in egui viewports.
+    pub fn with_overlay_sink(mut self, sink: Arc<dyn OverlaySink>) -> Self {
+        self.overlay_sink = Some(sink);
+        self
     }
 
     /// Receives Snap-it results from the capture thread.
@@ -544,9 +613,77 @@ impl MainApp {
         .show(ctx);
     }
 
+    /// Sends what the overlays show now to the [`OverlaySink`], if there is one.
+    ///
+    /// Called from `logic`, which eframe also runs while the main window is hidden, such as
+    /// behind the fullscreen game; `ui` is not.
+    ///
+    /// The sink follows the scan status itself and gets the rewards from the scan thread too, so
+    /// only what the main window decides is late while the window is hidden.
+    fn update_overlay_sink(&mut self) {
+        let Some(sink) = self.live_overlay_sink() else {
+            return;
+        };
+        sink.set_ui(self.overlay_ui());
+        if let Some(at) = self.overlay_state.last_update {
+            // The ownership may have changed in the inventory since the scan.
+            sink.show_rewards(ShownRewards {
+                rewards: self.overlay_state.rewards.clone(),
+                at,
+            });
+        }
+    }
+
+    /// The overlay sink while it still draws. Once it stops, the user is told once and the
+    /// overlay windows take over.
+    fn live_overlay_sink(&mut self) -> Option<Arc<dyn OverlaySink>> {
+        let sink = self.overlay_sink.as_ref()?;
+        if sink.is_alive() {
+            return Some(Arc::clone(sink));
+        }
+        if !self.overlay_sink_failure_shown {
+            self.overlay_sink_failure_shown = true;
+            self.ui_state.last_error = Some(
+                "The in-game overlay stopped working and is shown as plain windows now. \
+                 Restart WFinfo-rs to get it back; the log has the details."
+                    .to_string(),
+            );
+        }
+        None
+    }
+
+    /// What the main window decides about the overlays, for an [`OverlaySink`].
+    fn overlay_ui(&self) -> OverlayUi {
+        let snapit = if self.snapit_overlay_since.is_some()
+            && let Ok(snapit_app) = self.snapit_app.lock()
+            && let Some(capture) = snapit_app.capture()
+            && !capture.result.items.is_empty()
+        {
+            let labels = self
+                .inventory
+                .read(|inventory| tile_labels(capture, inventory, &self.database));
+            let captured_monitor = (self.capture_mode == CaptureMode::Monitor)
+                .then_some(self.game_monitor.as_ref())
+                .flatten();
+            Some(snap_labels_on_screen(capture, labels, captured_monitor))
+        } else {
+            None
+        };
+        OverlayUi {
+            enabled: self.overlay_enabled,
+            snapit,
+            monitor: self.game_monitor.clone(),
+        }
+    }
+
     /// The overlays over the game: the status pill, reward cards and Snap-it labels.
     fn show_overlays(&self, ctx: &egui::Context, show_status: bool) {
-        if !self.overlay_enabled {
+        // A live sink is updated in `logic` instead.
+        let sink_draws = self
+            .overlay_sink
+            .as_ref()
+            .is_some_and(|sink| sink.is_alive());
+        if sink_draws || !self.overlay_enabled {
             return;
         }
 
@@ -607,9 +744,9 @@ impl MainApp {
                 egui::ViewportId::from_hash_of("wfinfo-overlay"),
                 overlay_builder,
                 move |viewport_ui, _class| {
-                    egui::CentralPanel::no_frame()
-                        .frame(egui::Frame::NONE.inner_margin(8))
-                        .show(viewport_ui, |ui| draw_overlay(ui, &overlay_snapshot));
+                    egui::CentralPanel::no_frame().show(viewport_ui, |ui| {
+                        draw_reward_overlay(ui, &overlay_snapshot.rewards);
+                    });
                 },
             );
         }
@@ -620,10 +757,24 @@ impl eframe::App for MainApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let check_interval = Duration::from_secs(3);
         let elapsed = self.last_window_check.elapsed();
-        if self.capture_mode == CaptureMode::Window {
+        // The game's monitor is only needed by the overlay sink; in monitor mode it is the
+        // only reason to check.
+        if self.capture_mode == CaptureMode::Window || self.overlay_sink.is_some() {
             if elapsed >= check_interval {
-                let current_title = self.window_title_state.get();
-                find_window_by_title(&current_title, &self.window_capture_state);
+                let window = (self.capture_mode == CaptureMode::Window).then(|| {
+                    let current_title = self.window_title_state.get();
+                    find_window_by_title(&current_title, &self.window_capture_state)
+                });
+                if self.overlay_sink.is_some() {
+                    let monitor = match &window {
+                        Some(window) => window.as_ref().and_then(monitor_of_window),
+                        None => first_monitor(),
+                    };
+                    if monitor != self.game_monitor {
+                        debug!("Game monitor: {monitor:?}");
+                        self.game_monitor = monitor;
+                    }
+                }
                 self.last_window_check = std::time::Instant::now();
                 ctx.request_repaint_after(check_interval);
             } else {
@@ -648,10 +799,11 @@ impl eframe::App for MainApp {
             }
         }
 
-        let did_update = if let Ok(RewardScan { mut rewards }) = self.reward_receiver.try_recv() {
+        let did_update = if let Ok(RewardScan { mut rewards, at }) = self.reward_receiver.try_recv()
+        {
             refresh_ownership(&mut rewards, &self.database, &self.inventory);
             self.last_capture_state.update(rewards.clone());
-            self.overlay_state.set_rewards(rewards);
+            self.overlay_state.set_rewards(rewards, at);
             true
         } else {
             false
@@ -671,7 +823,7 @@ impl eframe::App for MainApp {
         if self.overlay_active
             && let Some(last_update) = self.overlay_state.last_update
         {
-            let timeout = Duration::from_secs(10);
+            let timeout = REWARD_OVERLAY_TIMEOUT;
             let elapsed = last_update.elapsed();
             if elapsed >= timeout {
                 self.overlay_state.rewards.clear();
@@ -681,6 +833,8 @@ impl eframe::App for MainApp {
                 ctx.request_repaint_after(timeout.saturating_sub(elapsed));
             }
         }
+
+        self.update_overlay_sink();
     }
 
     /// Transparent, so the overlay windows show the game behind them. The main window paints
@@ -726,5 +880,73 @@ impl eframe::App for MainApp {
         let ctx = ui.ctx().clone();
         self.show_tool_windows(&ctx);
         self.show_overlays(&ctx, view.shows_in_game());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{capture::source::CaptureOrigin, snapit::SnapResult};
+
+    fn capture(origin: CaptureOrigin, image_width: u32, image_height: u32) -> SnapCapture {
+        SnapCapture {
+            result: SnapResult {
+                items: Vec::new(),
+                theme: crate::theme::Theme::Equinox,
+                image_width,
+                image_height,
+            },
+            origin,
+        }
+    }
+
+    fn label(x: f32, y: f32) -> TileLabel {
+        TileLabel {
+            position: egui::pos2(x, y),
+            text: String::new(),
+            needed: false,
+        }
+    }
+
+    #[test]
+    fn window_capture_labels_start_at_the_window() {
+        let window = capture(
+            CaptureOrigin {
+                x: 1920,
+                y: 0,
+                scale: 1.0,
+            },
+            1920,
+            1080,
+        );
+        let placed = snap_labels_on_screen(&window, vec![label(100.0, 50.0)], None);
+        assert_eq!(placed.labels[0].position, egui::pos2(2020.0, 50.0));
+    }
+
+    #[test]
+    fn monitor_capture_labels_are_stretched_over_the_monitor() {
+        // xcap reports a 2x monitor at x=3840 as x=1920 and captures it at 3840x2160.
+        let screen = capture(
+            CaptureOrigin {
+                x: 1920,
+                y: 0,
+                scale: 2.0,
+            },
+            3840,
+            2160,
+        );
+        let monitor = XMonitor {
+            name: "DP-2".to_string(),
+            x: 3840,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        // A tile at image pixel (3000, 1000), which `tile_labels` gives in points.
+        let placed = snap_labels_on_screen(&screen, vec![label(1500.0, 500.0)], Some(&monitor));
+        assert_eq!(
+            placed.labels[0].position,
+            egui::pos2(3840.0 + 1500.0, 500.0)
+        );
     }
 }

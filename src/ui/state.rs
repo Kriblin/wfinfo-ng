@@ -214,11 +214,21 @@ struct ScanStatusInner {
 /// Where detection is: watching, reward screen open, scanning, or a result.
 ///
 /// Shared by the log watcher, the capture thread and the UI. Every change repaints the UI once
-/// a context is attached.
+/// a context is attached, and calls the listeners added with [`Self::on_change`].
 #[derive(Clone, Debug, Default)]
 pub struct ScanStatus {
     inner: Arc<Mutex<ScanStatusInner>>,
     repaint: Arc<OnceLock<egui::Context>>,
+    listeners: Arc<Mutex<Vec<ChangeListener>>>,
+}
+
+/// A function called on every change of a [`ScanStatus`].
+struct ChangeListener(Box<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for ChangeListener {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ChangeListener")
+    }
 }
 
 impl ScanStatus {
@@ -231,12 +241,37 @@ impl ScanStatus {
         let _ = self.repaint.set(ctx);
     }
 
+    /// Calls `listener` on every change, from the thread that makes it.
+    #[cfg_attr(
+        all(
+            not(test),
+            not(all(
+                unix,
+                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "only the Wayland layer-shell overlay and the tests use it"
+        )
+    )]
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut listeners) = self.listeners.lock() {
+            listeners.push(ChangeListener(Box::new(listener)));
+        }
+    }
+
     fn change(&self, f: impl FnOnce(&mut ScanStatusInner)) {
         if let Ok(mut inner) = self.inner.lock() {
             f(&mut inner);
         }
         if let Some(ctx) = self.repaint.get() {
             ctx.request_repaint();
+        }
+        if let Ok(listeners) = self.listeners.lock() {
+            for listener in listeners.iter() {
+                (listener.0)();
+            }
         }
     }
 
@@ -591,6 +626,20 @@ mod tests {
 
     fn view_at(status: &ScanStatus, start: Instant, seconds: f32) -> StatusView {
         status.view(start + Duration::from_secs_f32(seconds))
+    }
+
+    #[test]
+    fn scan_status_calls_its_listeners_on_every_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let status = ScanStatus::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        status.on_change(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        status.screen_opened(Instant::now());
+        status.screen_closed();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
