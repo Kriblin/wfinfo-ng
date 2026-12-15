@@ -21,8 +21,9 @@ use crate::{
         inventory::InventoryApp,
         market::MarketApp,
         overlay::{
-            OverlayState, RewardScan, draw_overlay, draw_reward_list, overlay_size,
-            refresh_ownership,
+            OverlayScene, OverlaySink, OverlayState, REWARD_OVERLAY_POSITION, RewardScan,
+            STATUS_PILL_SIZE, draw_reward_list, draw_reward_overlay, overlay_size,
+            refresh_ownership, status_pill_position,
         },
         settings::SettingsApp,
         snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
@@ -66,6 +67,8 @@ pub struct MainApp {
     auto_add_open: Arc<AtomicBool>,
     auto_add_app: Arc<Mutex<AutoAddApp>>,
     last_window_check: std::time::Instant,
+    /// Draws the overlays in place of egui viewports, such as on a Wayland layer surface.
+    overlay_sink: Option<Box<dyn OverlaySink>>,
 }
 
 /// A transparent, click-through window that stays above the game.
@@ -74,7 +77,7 @@ pub struct MainApp {
 /// window above it, so the overlay disappears as soon as the game is clicked. On X11 (which
 /// includes XWayland) the window is therefore override-redirect: the window manager leaves it
 /// alone, keeps it above all managed windows and uses its exact position. Native Wayland
-/// ignores both settings.
+/// ignores both settings; there an [`OverlaySink`] on a layer surface draws the overlays.
 fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(title)
@@ -88,21 +91,6 @@ fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
 
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Size of the status pill over the game.
-const STATUS_PILL_SIZE: egui::Vec2 = egui::vec2(400.0, 44.0);
-
-/// Top-left corner of the reward cards over the game.
-const REWARD_OVERLAY_POSITION: egui::Pos2 = egui::pos2(0.0, 0.0);
-
-/// Where the status pill goes: centred at the top, but right of the widest reward overlay so it
-/// never covers a card, and inside the monitor.
-fn status_pill_position(monitor: egui::Vec2) -> egui::Pos2 {
-    let centred = (monitor.x - STATUS_PILL_SIZE.x) / 2.0;
-    let clear_of_rewards = REWARD_OVERLAY_POSITION.x + overlay_size(4).x + 16.0;
-    let last_on_screen = (monitor.x - STATUS_PILL_SIZE.x - 16.0).max(0.0);
-    egui::pos2(centred.max(clear_of_rewards).min(last_on_screen), 16.0)
-}
 
 /// A secondary window of the app, such as the inventory.
 struct ToolWindow<A> {
@@ -227,7 +215,14 @@ impl MainApp {
             inventory,
             inventory_open: Arc::new(AtomicBool::new(false)),
             last_window_check: std::time::Instant::now(),
+            overlay_sink: None,
         }
+    }
+
+    /// Draws the overlays with `sink` instead of in egui viewports.
+    pub fn with_overlay_sink(mut self, sink: Box<dyn OverlaySink>) -> Self {
+        self.overlay_sink = Some(sink);
+        self
     }
 
     /// Receives Snap-it results from the capture thread.
@@ -544,8 +539,40 @@ impl MainApp {
         .show(ctx);
     }
 
+    /// What the overlays show now, for an [`OverlaySink`]. Empty while the overlay is off.
+    fn overlay_scene(&self, show_status: bool) -> OverlayScene {
+        if !self.overlay_enabled {
+            return OverlayScene::default();
+        }
+        let snapit = if self.snapit_overlay_since.is_some()
+            && let Ok(snapit_app) = self.snapit_app.lock()
+            && let Some(capture) = snapit_app.capture()
+            && !capture.result.items.is_empty()
+        {
+            let labels = self
+                .inventory
+                .read(|inventory| tile_labels(capture, inventory, &self.database));
+            Some((overlay_bounds(capture).0, labels))
+        } else {
+            None
+        };
+        OverlayScene {
+            status: show_status.then(|| self.ui_state.scan.view(Instant::now())),
+            rewards: if self.overlay_active {
+                self.overlay_state.rewards.clone()
+            } else {
+                Vec::new()
+            },
+            snapit,
+        }
+    }
+
     /// The overlays over the game: the status pill, reward cards and Snap-it labels.
     fn show_overlays(&self, ctx: &egui::Context, show_status: bool) {
+        if let Some(sink) = &self.overlay_sink {
+            sink.show(self.overlay_scene(show_status));
+            return;
+        }
         if !self.overlay_enabled {
             return;
         }
@@ -607,9 +634,9 @@ impl MainApp {
                 egui::ViewportId::from_hash_of("wfinfo-overlay"),
                 overlay_builder,
                 move |viewport_ui, _class| {
-                    egui::CentralPanel::no_frame()
-                        .frame(egui::Frame::NONE.inner_margin(8))
-                        .show(viewport_ui, |ui| draw_overlay(ui, &overlay_snapshot));
+                    egui::CentralPanel::no_frame().show(viewport_ui, |ui| {
+                        draw_reward_overlay(ui, &overlay_snapshot.rewards);
+                    });
                 },
             );
         }

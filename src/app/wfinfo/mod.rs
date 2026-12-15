@@ -169,11 +169,14 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
 
     let window_title_state = WindowTitleState::new(config.window_name.clone());
 
+    // Started before the event loop: the UI backend depends on whether it works.
+    let overlay_sink = layer_overlay_sink();
+
     let options = eframe::NativeOptions {
         // Overlays are transparent. egui-wgpu only gives a window a surface with alpha when the
         // root window is transparent; the main window paints its own background.
         viewport: eframe::egui::ViewportBuilder::default().with_transparent(true),
-        event_loop_builder: x11_event_loop_hook(),
+        event_loop_builder: x11_event_loop_hook(overlay_sink.is_some()),
         ..Default::default()
     };
     let scan_status_ui = scan_status.clone();
@@ -237,20 +240,22 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 }
             });
 
-            Ok(Box::new(
-                MainApp::new(
-                    reward_receiver,
-                    scan_status_ui,
-                    window_title_ui,
-                    window_capture_ui,
-                    &config_clone,
-                    db,
-                    inventory,
-                    auto_add,
-                    config_path,
-                )
-                .with_snapit_receiver(snapit_receiver),
-            ))
+            let app = MainApp::new(
+                reward_receiver,
+                scan_status_ui,
+                window_title_ui,
+                window_capture_ui,
+                &config_clone,
+                db,
+                inventory,
+                auto_add,
+                config_path,
+            )
+            .with_snapit_receiver(snapit_receiver);
+            Ok(Box::new(match overlay_sink {
+                Some(sink) => app.with_overlay_sink(sink),
+                None => app,
+            }))
         }),
     )?;
 
@@ -259,12 +264,81 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How the overlays over the game are drawn, from `WFINFO_RS_OVERLAY`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayBackend {
+    /// A Wayland layer surface when the compositor offers one, X11 windows otherwise.
+    Auto,
+    /// A Wayland layer surface (`zwlr_layer_shell_v1`); X11 windows if there is none.
+    LayerShell,
+    /// Override-redirect X11 windows, also under XWayland.
+    X11,
+}
+
+#[cfg_attr(
+    all(
+        not(test),
+        not(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))
+    ),
+    expect(
+        dead_code,
+        reason = "only the layer-shell overlay and the tests use it"
+    )
+)]
+fn overlay_backend(value: Option<&str>) -> OverlayBackend {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        Some("layer-shell" | "layer_shell" | "layershell" | "wayland") => {
+            OverlayBackend::LayerShell
+        }
+        Some("x11") => OverlayBackend::X11,
+        _ => OverlayBackend::Auto,
+    }
+}
+
+/// The layer-shell overlay, unless `WFINFO_RS_OVERLAY=x11` or the compositor cannot show one.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn layer_overlay_sink() -> Option<Box<dyn crate::ui::overlay::OverlaySink>> {
+    let backend = overlay_backend(std::env::var("WFINFO_RS_OVERLAY").ok().as_deref());
+    if backend == OverlayBackend::X11 {
+        info!("Overlays: X11 windows (WFINFO_RS_OVERLAY=x11)");
+        return None;
+    }
+    match crate::ui::layer_overlay::LayerOverlay::spawn() {
+        Ok(overlay) => Some(Box::new(overlay)),
+        Err(error) => {
+            if backend == OverlayBackend::LayerShell {
+                warn!("Layer-shell overlay unavailable, using X11 windows: {error:#}");
+            } else {
+                info!("Overlays: X11 windows ({error:#})");
+            }
+            None
+        }
+    }
+}
+
+/// Layer surfaces exist only on Wayland; elsewhere the overlays are egui viewports.
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+)))]
+fn layer_overlay_sink() -> Option<Box<dyn crate::ui::overlay::OverlaySink>> {
+    None
+}
+
 /// Whether the UI should run on X11, which under Wayland means XWayland.
 ///
-/// Wayland lets no window stay on top of others or choose its position, so overlays would be
-/// hidden behind the game and Snap-it labels would not line up with the tiles. Warframe runs
-/// under XWayland, as do the global hotkeys, so the UI does too when an X server is available.
-/// `WFINFO_RS_BACKEND=wayland` keeps the default backend.
+/// Wayland lets no window stay on top of others or choose its position, so overlay windows
+/// would be hidden behind the game and Snap-it labels would not line up with the tiles. When
+/// the overlays are on a layer surface (see `layer_overlay_sink`) that does not matter, and the
+/// UI runs natively; otherwise it runs under XWayland when an X server is available. The global
+/// hotkeys and the click listener open their own X connections, so they work either way.
+/// `WFINFO_RS_BACKEND=wayland` or `x11` overrides the choice.
 #[cfg_attr(
     all(
         not(test),
@@ -278,8 +352,12 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         reason = "only the X11 event-loop hook and the tests use it"
     )
 )]
-fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
-    has_x_display && !backend.is_some_and(|backend| backend.eq_ignore_ascii_case("wayland"))
+fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>, layer_overlay: bool) -> bool {
+    match backend.map(str::to_ascii_lowercase).as_deref() {
+        Some("wayland") => false,
+        Some("x11") => has_x_display,
+        _ => has_x_display && !layer_overlay,
+    }
 }
 
 /// The event-loop hook that selects winit's X11 backend, when it should (see `prefer_x11_backend`).
@@ -287,12 +365,20 @@ fn prefer_x11_backend(has_x_display: bool, backend: Option<&str>) -> bool {
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
 ))]
-fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+fn x11_event_loop_hook(layer_overlay: bool) -> Option<eframe::EventLoopBuilderHook> {
     let use_x11 = prefer_x11_backend(
         std::env::var_os("DISPLAY").is_some(),
         std::env::var("WFINFO_RS_BACKEND").ok().as_deref(),
+        layer_overlay,
     );
-    info!("UI backend: {}", if use_x11 { "X11" } else { "default" });
+    let backend = if use_x11 {
+        "X11"
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        "Wayland"
+    } else {
+        "default"
+    };
+    info!("UI backend: {backend}");
     use_x11.then(|| -> eframe::EventLoopBuilderHook {
         Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11;
@@ -306,7 +392,7 @@ fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     unix,
     not(any(target_os = "macos", target_os = "ios", target_os = "android"))
 )))]
-fn x11_event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+fn x11_event_loop_hook(_layer_overlay: bool) -> Option<eframe::EventLoopBuilderHook> {
     None
 }
 
@@ -483,12 +569,32 @@ mod retry_tests {
     use super::*;
 
     #[test]
+    fn overlay_backend_is_read_from_the_environment() {
+        assert_eq!(overlay_backend(None), OverlayBackend::Auto);
+        assert_eq!(overlay_backend(Some("auto")), OverlayBackend::Auto);
+        assert_eq!(
+            overlay_backend(Some("layer-shell")),
+            OverlayBackend::LayerShell
+        );
+        assert_eq!(overlay_backend(Some("Wayland")), OverlayBackend::LayerShell);
+        assert_eq!(overlay_backend(Some("X11")), OverlayBackend::X11);
+        assert_eq!(overlay_backend(Some("nonsense")), OverlayBackend::Auto);
+    }
+
+    #[test]
     fn x11_backend_is_preferred_when_available() {
-        assert!(prefer_x11_backend(true, None));
-        assert!(prefer_x11_backend(true, Some("x11")));
-        assert!(!prefer_x11_backend(true, Some("wayland")));
-        assert!(!prefer_x11_backend(true, Some("Wayland")));
-        assert!(!prefer_x11_backend(false, None));
+        assert!(prefer_x11_backend(true, None, false));
+        assert!(prefer_x11_backend(true, Some("x11"), false));
+        assert!(!prefer_x11_backend(true, Some("wayland"), false));
+        assert!(!prefer_x11_backend(true, Some("Wayland"), false));
+        assert!(!prefer_x11_backend(false, None, false));
+    }
+
+    #[test]
+    fn ui_runs_natively_when_the_overlays_are_on_a_layer_surface() {
+        assert!(!prefer_x11_backend(true, None, true));
+        assert!(prefer_x11_backend(true, Some("X11"), true));
+        assert!(!prefer_x11_backend(false, Some("x11"), true));
     }
 
     #[test]

@@ -80,6 +80,14 @@ dirs = "7.0"
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 # Already used by eframe; named here only to select its X11 backend (see `app::wfinfo`).
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
+# Overlays on a Wayland layer surface (`ui::layer_overlay`). eframe already builds these crates;
+# the overlay uses them directly because winit cannot make layer surfaces.
+smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+egui-wgpu = { version = "0.38.0", default-features = false }
+raw-window-handle = "0.6"
+pollster = "1.0"
 
 # Lints from the Rust best-practices review; CI turns warnings into errors (`-D warnings`).
 [lints.rust]

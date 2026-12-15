@@ -5,7 +5,8 @@ use crate::{
     database::Database,
     inventory::Ownership,
     ui::{
-        state::InventoryState,
+        snapit::{TileLabel, draw_tile_labels},
+        state::{InventoryState, StatusView},
         theme::{
             self, Tone, palette,
             widgets::{self, CardStyle},
@@ -66,13 +67,13 @@ pub fn refresh_ownership(rewards: &mut [Reward], database: &Database, inventory:
 pub const REWARD_CARD_WIDTH: f32 = 200.0;
 
 /// The reward cards drawn over the game.
-pub fn draw_overlay(ui: &mut egui::Ui, state: &OverlayState) {
-    if state.rewards.is_empty() {
+pub fn draw_overlay(ui: &mut egui::Ui, rewards: &[Reward]) {
+    if rewards.is_empty() {
         return;
     }
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        for (index, reward) in state.rewards.iter().enumerate() {
+        for (index, reward) in rewards.iter().enumerate() {
             ui.push_id(index, |ui| {
                 reward_card(ui, reward, RewardListStyle::Overlay, None);
             });
@@ -86,6 +87,83 @@ pub fn overlay_size(count: usize) -> egui::Vec2 {
         count.max(1) as f32 * (REWARD_CARD_WIDTH + 8.0) + 16.0,
         240.0,
     )
+}
+
+/// Size of the status pill over the game.
+pub const STATUS_PILL_SIZE: egui::Vec2 = egui::vec2(400.0, 44.0);
+
+/// Top-left corner of the reward cards over the game.
+pub const REWARD_OVERLAY_POSITION: egui::Pos2 = egui::pos2(0.0, 0.0);
+
+/// Margin around the reward cards, inside the overlay.
+const REWARD_OVERLAY_MARGIN: i8 = 8;
+
+/// Where the status pill goes: centred at the top, but right of the widest reward overlay so it
+/// never covers a card, and inside the monitor.
+pub fn status_pill_position(monitor: egui::Vec2) -> egui::Pos2 {
+    let centred = (monitor.x - STATUS_PILL_SIZE.x) / 2.0;
+    let clear_of_rewards = REWARD_OVERLAY_POSITION.x + overlay_size(4).x + 16.0;
+    let last_on_screen = (monitor.x - STATUS_PILL_SIZE.x - 16.0).max(0.0);
+    egui::pos2(centred.max(clear_of_rewards).min(last_on_screen), 16.0)
+}
+
+/// Draws the reward cards with their margin, as the reward overlay shows them.
+pub fn draw_reward_overlay(ui: &mut egui::Ui, rewards: &[Reward]) {
+    egui::Frame::NONE
+        .inner_margin(REWARD_OVERLAY_MARGIN)
+        .show(ui, |ui| draw_overlay(ui, rewards));
+}
+
+/// Everything drawn over the game at one time, for a backend that draws all overlays on one
+/// fullscreen surface (see [`OverlaySink`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverlayScene {
+    /// The status pill, when it shows in game.
+    pub status: Option<StatusView>,
+    /// The reward cards; empty when none are shown.
+    pub rewards: Vec<Reward>,
+    /// The Snap-it tile labels and the top-left corner of the inventory they label, in points.
+    pub snapit: Option<(egui::Pos2, Vec<TileLabel>)>,
+}
+
+/// Draws overlays somewhere other than in egui viewports, such as a Wayland layer surface.
+pub trait OverlaySink {
+    /// Shows `scene` from now on, in place of the scene shown before.
+    fn show(&self, scene: OverlayScene);
+}
+
+/// Draws `scene` on a surface that covers a whole monitor of size `screen`, in points.
+pub fn draw_scene(ui: &mut egui::Ui, scene: &OverlayScene, screen: egui::Vec2) {
+    let ctx = ui.ctx().clone();
+
+    if let Some((origin, labels)) = &scene.snapit {
+        let offset = origin.to_vec2();
+        let placed: Vec<TileLabel> = labels
+            .iter()
+            .map(|label| TileLabel {
+                position: label.position + offset,
+                ..label.clone()
+            })
+            .collect();
+        draw_tile_labels(ui, &placed);
+    }
+
+    if !scene.rewards.is_empty() {
+        egui::Area::new(egui::Id::unique("wfinfo-overlay-rewards"))
+            .fixed_pos(REWARD_OVERLAY_POSITION)
+            .interactable(false)
+            .show(&ctx, |ui| draw_reward_overlay(ui, &scene.rewards));
+    }
+
+    if let Some(view) = &scene.status {
+        egui::Area::new(egui::Id::unique("wfinfo-overlay-status"))
+            .fixed_pos(status_pill_position(screen))
+            .interactable(false)
+            .show(&ctx, |ui| {
+                ui.set_width(STATUS_PILL_SIZE.x);
+                widgets::status_pill(ui, view);
+            });
+    }
 }
 
 /// Draw rewards as cards in the main window, as many per row as fit.
@@ -237,6 +315,16 @@ fn draw_inventory_buttons(ui: &mut egui::Ui, reward: &Reward, inventory: &Invent
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_pill_stays_clear_of_rewards_and_on_screen() {
+        let wide = status_pill_position(egui::vec2(2560.0, 1440.0));
+        assert_eq!(wide, egui::pos2((2560.0 - STATUS_PILL_SIZE.x) / 2.0, 16.0));
+
+        let narrow = status_pill_position(egui::vec2(1280.0, 720.0));
+        // Too narrow to clear the cards: the pill stays inside the monitor.
+        assert_eq!(narrow.x, 1280.0 - STATUS_PILL_SIZE.x - 16.0);
+    }
 
     #[test]
     fn test_set_rewards() {
