@@ -28,8 +28,8 @@ use crate::{
         settings::SettingsApp,
         snapit::{SnapCapture, SnapItApp, draw_tile_labels, overlay_bounds, tile_labels},
         state::{
-            InventoryState, LastCaptureState, MainUiState, ScanStatus, WindowCaptureState,
-            WindowTitleState,
+            InventoryState, LastCaptureState, MainUiState, ScanStatus, StatusView,
+            WindowCaptureState, WindowTitleState,
         },
         theme::{self, Tone, palette, widgets},
     },
@@ -539,8 +539,29 @@ impl MainApp {
         .show(ctx);
     }
 
+    /// Sends what the overlays show now to the [`OverlaySink`], if there is one.
+    ///
+    /// Called from `logic`, which eframe also runs while the main window is hidden, such as
+    /// behind the fullscreen game; `ui` is not.
+    fn update_overlay_sink(&self, ctx: &egui::Context) {
+        let Some(sink) = &self.overlay_sink else {
+            return;
+        };
+        let view = self.ui_state.scan.view(Instant::now());
+        if let Some(next) = view.next_change {
+            ctx.request_repaint_after(next);
+        }
+        // The overlay does not use `next_change`, which differs on every frame; left out, an
+        // unchanged view compares equal and is not drawn again.
+        let status = view.shows_in_game().then_some(StatusView {
+            next_change: None,
+            ..view
+        });
+        sink.show(self.overlay_scene(status));
+    }
+
     /// What the overlays show now, for an [`OverlaySink`]. Empty while the overlay is off.
-    fn overlay_scene(&self, show_status: bool) -> OverlayScene {
+    fn overlay_scene(&self, status: Option<StatusView>) -> OverlayScene {
         if !self.overlay_enabled {
             return OverlayScene::default();
         }
@@ -557,7 +578,7 @@ impl MainApp {
             None
         };
         OverlayScene {
-            status: show_status.then(|| self.ui_state.scan.view(Instant::now())),
+            status,
             rewards: if self.overlay_active {
                 self.overlay_state.rewards.clone()
             } else {
@@ -569,11 +590,8 @@ impl MainApp {
 
     /// The overlays over the game: the status pill, reward cards and Snap-it labels.
     fn show_overlays(&self, ctx: &egui::Context, show_status: bool) {
-        if let Some(sink) = &self.overlay_sink {
-            sink.show(self.overlay_scene(show_status));
-            return;
-        }
-        if !self.overlay_enabled {
+        // The sink is updated in `logic` instead.
+        if self.overlay_sink.is_some() || !self.overlay_enabled {
             return;
         }
 
@@ -708,6 +726,8 @@ impl eframe::App for MainApp {
                 ctx.request_repaint_after(timeout.saturating_sub(elapsed));
             }
         }
+
+        self.update_overlay_sink(ctx);
     }
 
     /// Transparent, so the overlay windows show the game behind them. The main window paints

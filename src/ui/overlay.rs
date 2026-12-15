@@ -126,6 +126,26 @@ pub struct OverlayScene {
     pub snapit: Option<(egui::Pos2, Vec<TileLabel>)>,
 }
 
+impl OverlayScene {
+    /// Whether nothing is shown.
+    #[cfg_attr(
+        all(
+            not(test),
+            not(all(
+                unix,
+                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "only the Wayland layer-shell overlay and the tests use it"
+        )
+    )]
+    pub fn is_empty(&self) -> bool {
+        self.status.is_none() && self.rewards.is_empty() && self.snapit.is_none()
+    }
+}
+
 /// Draws overlays somewhere other than in egui viewports, such as a Wayland layer surface.
 pub trait OverlaySink {
     /// Shows `scene` from now on, in place of the scene shown before.
@@ -133,6 +153,16 @@ pub trait OverlaySink {
 }
 
 /// Draws `scene` on a surface that covers a whole monitor of size `screen`, in points.
+///
+/// The areas do not fade in: the surface is drawn only when the scene changes or egui asks, so a
+/// fade would only add frames.
+#[cfg_attr(
+    not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )),
+    expect(dead_code, reason = "only the Wayland layer-shell overlay uses it")
+)]
 pub fn draw_scene(ui: &mut egui::Ui, scene: &OverlayScene, screen: egui::Vec2) {
     let ctx = ui.ctx().clone();
 
@@ -151,6 +181,7 @@ pub fn draw_scene(ui: &mut egui::Ui, scene: &OverlayScene, screen: egui::Vec2) {
     if !scene.rewards.is_empty() {
         egui::Area::new(egui::Id::unique("wfinfo-overlay-rewards"))
             .fixed_pos(REWARD_OVERLAY_POSITION)
+            .fade_in(false)
             .interactable(false)
             .show(&ctx, |ui| draw_reward_overlay(ui, &scene.rewards));
     }
@@ -158,6 +189,7 @@ pub fn draw_scene(ui: &mut egui::Ui, scene: &OverlayScene, screen: egui::Vec2) {
     if let Some(view) = &scene.status {
         egui::Area::new(egui::Id::unique("wfinfo-overlay-status"))
             .fixed_pos(status_pill_position(screen))
+            .fade_in(false)
             .interactable(false)
             .show(&ctx, |ui| {
                 ui.set_width(STATUS_PILL_SIZE.x);
@@ -324,6 +356,16 @@ mod tests {
         let narrow = status_pill_position(egui::vec2(1280.0, 720.0));
         // Too narrow to clear the cards: the pill stays inside the monitor.
         assert_eq!(narrow.x, 1280.0 - STATUS_PILL_SIZE.x - 16.0);
+    }
+
+    #[test]
+    fn empty_scene_is_empty() {
+        assert!(OverlayScene::default().is_empty());
+        let scene = OverlayScene {
+            snapit: Some((egui::Pos2::ZERO, Vec::new())),
+            ..OverlayScene::default()
+        };
+        assert!(!scene.is_empty());
     }
 
     #[test]

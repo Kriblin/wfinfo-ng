@@ -3,10 +3,10 @@
 //! Wayland gives no window a position or a place above the others, so the overlay viewports
 //! (see `overlay_viewport` in `main_window`) only work on X11. A layer surface on the overlay
 //! layer stays above fullscreen windows, including the game under XWayland. This module covers
-//! one output with one transparent, click-through layer surface. It draws the whole
-//! [`OverlayScene`] on it with its own egui context and wgpu renderer, on its own thread with
-//! its own Wayland connection. The main and tool windows are unaffected, so they can stay on
-//! X11 together with the global hotkeys.
+//! one output with one transparent, click-through layer surface while there is something to
+//! show, and none otherwise, so the game can be scanned out directly. It draws the whole
+//! [`OverlayScene`] with its own egui context and wgpu renderer, on its own thread with its own
+//! Wayland connection, so it does not depend on how the main window is shown.
 //!
 //! KWin, Hyprland, Sway and other wlroots compositors, niri and COSMIC offer the protocol;
 //! GNOME does not. There [`LayerOverlay::spawn`] fails and the viewports are used.
@@ -26,13 +26,14 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
+    compositor::{CompositorHandler, CompositorState, Region, Surface},
     delegate_compositor, delegate_layer, delegate_output, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop, LoopSignal,
+            EventLoop, LoopHandle, LoopSignal, RegistrationToken,
             channel::{self, Channel, Sender},
+            timer::{TimeoutAction, Timer},
         },
         calloop_wayland_source::WaylandSource,
     },
@@ -57,9 +58,14 @@ use crate::ui::{
     theme,
 };
 
-/// The most frames drawn for one change, for egui passes that ask for another frame at once
-/// (such as an area that measures its size first).
-const MAX_FOLLOW_UP_FRAMES: usize = 3;
+/// How long to wait before drawing again after a frame could not be drawn.
+const RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// How long to wait before making a new surface after the compositor closed one.
+const REOPEN_DELAY: Duration = Duration::from_secs(1);
+
+/// Repaint requests further away than this are ignored; egui uses `Duration::MAX` for "never".
+const MAX_REPAINT_DELAY: Duration = Duration::from_secs(60);
 
 /// Handle to the overlay thread. Dropping it closes the layer surface.
 pub struct LayerOverlay {
@@ -69,11 +75,11 @@ pub struct LayerOverlay {
 }
 
 impl LayerOverlay {
-    /// Opens a layer surface for the overlays and starts the thread that draws on it.
+    /// Starts the thread that draws the overlays on layer surfaces.
     ///
     /// # Errors
     /// Fails if there is no Wayland compositor, if it does not offer `zwlr_layer_shell_v1`, or
-    /// if wgpu cannot draw on the surface.
+    /// if wgpu cannot draw transparent surfaces on it.
     pub fn spawn() -> anyhow::Result<Self> {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             bail!("WAYLAND_DISPLAY is not set");
@@ -118,7 +124,7 @@ impl OverlaySink for LayerOverlay {
         }
         *last = Some(scene.clone());
         if self.sender.send(scene).is_err() {
-            debug!("Layer-shell overlay thread is gone; scene dropped");
+            warn!("The layer-shell overlay thread has stopped; overlays are not shown");
         }
     }
 }
@@ -131,6 +137,7 @@ struct OverlayThread {
 
 impl OverlayThread {
     fn new(receiver: Channel<OverlayScene>) -> anyhow::Result<Self> {
+        // Declared first, so on every error path it is dropped after the wgpu objects below.
         let connection =
             Connection::connect_to_env().context("cannot connect to the Wayland compositor")?;
         let (globals, event_queue) =
@@ -142,55 +149,46 @@ impl OverlayThread {
         let layer_shell = LayerShell::bind(&globals, &qh)
             .context("the compositor does not offer zwlr_layer_shell_v1")?;
 
-        let surface = compositor.create_surface(&qh);
-        let layer =
-            layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("wfinfo-rs"), None);
-        // The whole output: anchored to every edge with no size of its own.
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_size(0, 0);
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        // An empty input region lets every click through to the game.
-        let input_region = Region::new(&compositor).context("cannot create a wl_region")?;
-        layer.set_input_region(Some(input_region.wl_region()));
-        layer.commit();
-
-        let gpu = Gpu::new(&connection, layer.wl_surface())?;
-        let kept_connection = connection.clone();
-
         let event_loop: EventLoop<'static, OverlayState> =
             EventLoop::try_new().context("cannot create the overlay event loop")?;
         let handle = event_loop.handle();
-        WaylandSource::new(connection, event_queue)
+        WaylandSource::new(connection.clone(), event_queue)
             .insert(handle.clone())
             .map_err(|error| anyhow!("cannot watch the Wayland connection: {error}"))?;
         handle
             .insert_source(receiver, |event, (), state| match event {
+                // Every queued scene is taken before the timer fires, so only the newest is drawn.
                 channel::Event::Msg(scene) => {
                     state.scene = scene;
-                    state.draw();
+                    state.schedule_draw(Duration::ZERO);
                 }
                 channel::Event::Closed => state.signal.stop(),
             })
             .map_err(|error| anyhow!("cannot watch the scene channel: {error}"))?;
 
+        // A plain surface, never shown, to choose a GPU that can draw on this compositor.
+        let probe = Surface::new(&compositor, &qh).context("cannot create a wl_surface")?;
+        let gpu = Gpu::new(&connection, probe.wl_surface())?;
+        drop(probe);
+
         let egui = egui::Context::default();
         theme::install(&egui);
 
         let state = OverlayState {
+            surface: None,
+            gpu,
             registry: RegistryState::new(&globals),
             output: OutputState::new(&globals, &qh),
-            gpu,
-            layer,
-            _connection: kept_connection,
-            _input_region: input_region,
-            _compositor: compositor,
+            layer_shell,
+            compositor,
+            qh,
             egui,
             started: Instant::now(),
-            size: None,
-            scale: 1,
             scene: OverlayScene::default(),
+            redraw: None,
+            loop_handle: handle,
             signal: event_loop.get_signal(),
+            connection,
         };
         Ok(Self { event_loop, state })
     }
@@ -205,162 +203,330 @@ impl OverlayThread {
 
 /// What the Wayland handlers of the overlay thread work on.
 struct OverlayState {
+    /// The layer surface, while the scene shows something. Declared first, so the wgpu surface
+    /// in it is dropped before the GPU and the Wayland connection it was made from.
+    surface: Option<OverlaySurface>,
+    gpu: Gpu,
     registry: RegistryState,
     output: OutputState,
-    /// Declared before `layer` and `_connection`, so the wgpu surface is dropped before the
-    /// Wayland surface and the connection it was made from.
-    gpu: Gpu,
-    layer: LayerSurface,
-    _connection: Connection,
-    _input_region: Region,
-    _compositor: CompositorState,
+    layer_shell: LayerShell,
+    compositor: CompositorState,
+    qh: QueueHandle<OverlayState>,
     egui: egui::Context,
     started: Instant,
-    /// Size of the surface in points, once the compositor has configured it.
-    size: Option<(u32, u32)>,
-    /// Integer buffer scale of the output the surface is on.
-    scale: i32,
     scene: OverlayScene,
+    /// The timer of the next draw and when it fires.
+    redraw: Option<(Instant, RegistrationToken)>,
+    loop_handle: LoopHandle<'static, OverlayState>,
     signal: LoopSignal,
+    connection: Connection,
+}
+
+/// One mapped layer surface and its swapchain.
+struct OverlaySurface {
+    /// Declared before `layer`, so it is dropped before the Wayland surface it draws on.
+    target: wgpu::Surface<'static>,
+    layer: LayerSurface,
+    config: Option<wgpu::SurfaceConfiguration>,
+    /// Size in points, once the compositor has configured the surface.
+    size: Option<(u32, u32)>,
+    /// Integer scale of the output the surface is on.
+    output_scale: u32,
+    /// The scale drawn at: the output scale, lower if the buffer would be too large.
+    buffer_scale: u32,
+}
+
+/// What happened to one frame.
+enum FrameOutcome {
+    /// Drawn; egui wants the next frame after this long.
+    Drawn(Duration),
+    /// No frame could be drawn now; try again soon.
+    Skipped,
+    /// The surface is unusable; make a new one.
+    Lost,
 }
 
 impl OverlayState {
-    /// Draws the current scene, if the surface has been configured.
-    fn draw(&mut self) {
-        let Some((width, height)) = self.size else {
-            return;
-        };
-        for _ in 0..MAX_FOLLOW_UP_FRAMES {
-            let again = self.draw_frame(width, height);
-            if !again {
-                break;
+    /// Draws after `delay`, unless a draw is already due by then.
+    fn schedule_draw(&mut self, delay: Duration) {
+        let deadline = Instant::now() + delay;
+        if let Some((due, token)) = self.redraw {
+            if due <= deadline {
+                return;
+            }
+            self.loop_handle.remove(token);
+        }
+        match self
+            .loop_handle
+            .insert_source(Timer::from_deadline(deadline), |_, (), state| {
+                state.redraw = None;
+                state.draw();
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => self.redraw = Some((deadline, token)),
+            Err(error) => {
+                self.redraw = None;
+                warn!("Cannot schedule an overlay frame: {error}");
             }
         }
     }
 
-    /// Draws one frame. Returns whether egui asked for another frame at once.
-    fn draw_frame(&mut self, width: u32, height: u32) -> bool {
-        let pixels_per_point = self.scale as f32;
-        let screen = egui::vec2(width as f32, height as f32);
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
-            time: Some(self.started.elapsed().as_secs_f64()),
-            ..Default::default()
+    /// Brings the surface in line with the scene: none while it is empty, so nothing covers the
+    /// game, and drawn otherwise.
+    fn draw(&mut self) {
+        if self.scene.is_empty() {
+            if self.surface.take().is_some() {
+                debug!("Overlay surface closed: nothing to show");
+            }
+            return;
+        }
+        let Some(surface) = &mut self.surface else {
+            if let Err(error) = self.open_surface() {
+                warn!("Cannot open the overlay surface: {error:#}");
+                self.schedule_draw(REOPEN_DELAY);
+            }
+            // Drawn once the compositor configures it.
+            return;
         };
-        input
-            .viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .native_pixels_per_point = Some(pixels_per_point);
-
-        let scene = &self.scene;
-        let output = self.egui.run_ui(input, |ui| draw_scene(ui, scene, screen));
-        let again = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .is_some_and(|viewport| viewport.repaint_delay == Duration::ZERO);
-        let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
-        let physical = [
-            width * self.scale.unsigned_abs(),
-            height * self.scale.unsigned_abs(),
-        ];
-        self.gpu.paint(
-            &primitives,
-            output.textures_delta,
-            &egui_wgpu::ScreenDescriptor {
-                size_in_pixels: physical,
-                pixels_per_point: output.pixels_per_point,
-            },
+        let outcome = draw_frame(
+            surface,
+            &mut self.gpu,
+            &self.egui,
+            &self.scene,
+            self.started.elapsed(),
         );
-        again
+        match outcome {
+            FrameOutcome::Drawn(next) if next <= MAX_REPAINT_DELAY => self.schedule_draw(next),
+            FrameOutcome::Drawn(_) => {}
+            FrameOutcome::Skipped => self.schedule_draw(RETRY_DELAY),
+            FrameOutcome::Lost => {
+                self.surface = None;
+                self.schedule_draw(RETRY_DELAY);
+            }
+        }
+    }
+
+    /// Creates the layer surface. It is shown once it is configured and drawn on.
+    fn open_surface(&mut self) -> anyhow::Result<()> {
+        let surface = Surface::new(&self.compositor, &self.qh).context("wl_surface")?;
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            surface,
+            Layer::Overlay,
+            Some("wfinfo-rs"),
+            None,
+        );
+        // The whole output: anchored to every edge with no size of its own.
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_size(0, 0);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // An empty input region lets every click through to the game. The compositor copies it
+        // on commit, so it can be destroyed afterwards.
+        let input_region = Region::new(&self.compositor).context("wl_region")?;
+        layer.set_input_region(Some(input_region.wl_region()));
+        let target =
+            create_wayland_surface(&self.gpu.instance, &self.connection, layer.wl_surface())?;
+        layer.commit();
+        drop(input_region);
+        self.surface = Some(OverlaySurface {
+            target,
+            layer,
+            config: None,
+            size: None,
+            output_scale: 1,
+            buffer_scale: 1,
+        });
+        Ok(())
     }
 
     /// Resizes the swapchain to the surface size and scale, then draws.
     fn reconfigure(&mut self) {
-        let Some((width, height)) = self.size else {
+        let Some(surface) = &mut self.surface else {
             return;
         };
-        self.layer.wl_surface().set_buffer_scale(self.scale);
-        self.gpu.configure(
-            width * self.scale.unsigned_abs(),
-            height * self.scale.unsigned_abs(),
-        );
-        self.draw();
+        let Some((width, height)) = surface.size else {
+            return;
+        };
+        let max = self
+            .gpu
+            .render_state
+            .device
+            .limits()
+            .max_texture_dimension_2d;
+        surface.buffer_scale = buffer_scale(width, height, surface.output_scale, max);
+        let physical = physical_size(width, height, surface.buffer_scale, max);
+        surface
+            .layer
+            .wl_surface()
+            .set_buffer_scale(i32::try_from(surface.buffer_scale).unwrap_or(1));
+        surface.config = self.gpu.configure(&surface.target, physical);
+        self.schedule_draw(Duration::ZERO);
+    }
+
+    /// Whether `layer` is the surface shown now, as events for closed surfaces can still come.
+    fn is_current(&self, layer: &LayerSurface) -> bool {
+        self.surface
+            .as_ref()
+            .is_some_and(|surface| &surface.layer == layer)
     }
 }
 
-/// The wgpu device, the surface and the egui renderer that draw the overlay.
+/// The highest scale, up to `output_scale`, at which a `width` × `height` point surface fits in
+/// textures of `max` pixels.
+fn buffer_scale(width: u32, height: u32, output_scale: u32, max: u32) -> u32 {
+    let largest = width.max(height).max(1);
+    output_scale.min(max / largest).max(1)
+}
+
+/// The swapchain size in pixels, cut to `max` if even scale 1 is too large.
+fn physical_size(width: u32, height: u32, scale: u32, max: u32) -> (u32, u32) {
+    (
+        width.saturating_mul(scale).min(max),
+        height.saturating_mul(scale).min(max),
+    )
+}
+
+/// Draws one frame of `scene` on `surface`.
+fn draw_frame(
+    surface: &OverlaySurface,
+    gpu: &mut Gpu,
+    egui: &egui::Context,
+    scene: &OverlayScene,
+    time: Duration,
+) -> FrameOutcome {
+    let (Some(config), Some(_)) = (&surface.config, surface.size) else {
+        return FrameOutcome::Skipped;
+    };
+    let pixels_per_point = surface.buffer_scale as f32;
+    let screen = egui::vec2(
+        config.width as f32 / pixels_per_point,
+        config.height as f32 / pixels_per_point,
+    );
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+        time: Some(time.as_secs_f64()),
+        max_texture_side: Some(gpu.render_state.device.limits().max_texture_dimension_2d as usize),
+        ..Default::default()
+    };
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(pixels_per_point);
+
+    let output = egui.run_ui(input, |ui| draw_scene(ui, scene, screen));
+    let next = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+    let primitives = egui.tessellate(output.shapes, output.pixels_per_point);
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [config.width, config.height],
+        pixels_per_point: output.pixels_per_point,
+    };
+    match gpu.paint(
+        &surface.target,
+        config,
+        &primitives,
+        output.textures_delta,
+        &screen,
+    ) {
+        PaintOutcome::Presented => FrameOutcome::Drawn(next),
+        PaintOutcome::Skipped => FrameOutcome::Skipped,
+        PaintOutcome::Lost => FrameOutcome::Lost,
+    }
+}
+
+/// What happened when painting on the swapchain.
+enum PaintOutcome {
+    Presented,
+    Skipped,
+    Lost,
+}
+
+/// The wgpu device and the egui renderer that draw the overlay.
 struct Gpu {
-    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
     render_state: egui_wgpu::RenderState,
-    config: Option<wgpu::SurfaceConfiguration>,
+    /// A transparent alpha mode the surfaces support.
+    alpha_mode: wgpu::CompositeAlphaMode,
 }
 
 impl Gpu {
-    fn new(connection: &Connection, surface: &wl_surface::WlSurface) -> anyhow::Result<Self> {
+    /// Chooses a GPU that can draw on `probe`, a surface of `connection`.
+    fn new(connection: &Connection, probe: &wl_surface::WlSurface) -> anyhow::Result<Self> {
         let setup = egui_wgpu::WgpuConfiguration::default();
         let instance = pollster::block_on(setup.wgpu_setup.new_instance());
-        let surface = create_wayland_surface(&instance, connection, surface)?;
+        let target = create_wayland_surface(&instance, connection, probe)?;
         let render_state = pollster::block_on(egui_wgpu::RenderState::create(
             &setup,
             &instance,
-            Some(&surface),
+            Some(&target),
             egui_wgpu::RendererOptions::default(),
         ))
         .context("no GPU adapter can draw on the overlay surface")?;
-        Ok(Self {
-            surface,
-            render_state,
-            config: None,
-        })
-    }
-
-    fn configure(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        let capabilities = self.surface.get_capabilities(&self.render_state.adapter);
-        // egui draws premultiplied colours.
+        let capabilities = target.get_capabilities(&render_state.adapter);
+        // egui draws premultiplied colours. Without a transparent mode the overlay would be an
+        // opaque layer over the whole game.
         let alpha_mode = [
             wgpu::CompositeAlphaMode::PreMultiplied,
             wgpu::CompositeAlphaMode::PostMultiplied,
         ]
         .into_iter()
         .find(|mode| capabilities.alpha_modes.contains(mode))
-        .unwrap_or(wgpu::CompositeAlphaMode::Auto);
-        if alpha_mode == wgpu::CompositeAlphaMode::Auto {
-            warn!("The overlay surface has no transparent alpha mode; it may cover the game");
+        .with_context(|| {
+            format!(
+                "the overlay surface cannot be transparent (alpha modes {:?})",
+                capabilities.alpha_modes
+            )
+        })?;
+        Ok(Self {
+            instance,
+            render_state,
+            alpha_mode,
+        })
+    }
+
+    /// Configures `target` for `(width, height)` pixels. `None` if the adapter cannot draw on it.
+    fn configure(
+        &self,
+        target: &wgpu::Surface<'static>,
+        (width, height): (u32, u32),
+    ) -> Option<wgpu::SurfaceConfiguration> {
+        if width == 0 || height == 0 {
+            return None;
         }
-        let format = self.render_state.target_format;
-        let Some(default) =
-            self.surface
-                .get_default_config(&self.render_state.adapter, width, height)
+        let Some(default) = target.get_default_config(&self.render_state.adapter, width, height)
         else {
             warn!("The GPU adapter cannot draw on the overlay surface");
-            return;
+            return None;
         };
+        let format = self.render_state.target_format;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
-            alpha_mode,
+            alpha_mode: self.alpha_mode,
             view_formats: vec![format],
             ..default
         };
-        self.surface.configure(&self.render_state.device, &config);
-        self.config = Some(config);
+        target.configure(&self.render_state.device, &config);
+        Some(config)
     }
 
-    /// Uploads the texture changes, then draws `primitives` if the surface has a frame.
+    /// Uploads the texture changes, then draws `primitives` if `target` has a frame.
     ///
     /// The texture changes are applied even when no frame is drawn, as egui sends each only once.
     fn paint(
         &mut self,
+        target: &wgpu::Surface<'static>,
+        config: &wgpu::SurfaceConfiguration,
         primitives: &[egui::ClippedPrimitive],
         mut textures: egui::TexturesDelta,
         screen: &egui_wgpu::ScreenDescriptor,
-    ) {
+    ) -> PaintOutcome {
         let device = &self.render_state.device;
         let queue = &self.render_state.queue;
         let mut renderer = self.render_state.renderer.write();
@@ -370,58 +536,57 @@ impl Gpu {
             }
         }
 
-        if let Some(frame) =
-            self.config
-                .as_ref()
-                .and_then(|config| match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(frame)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
-                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                        self.surface.configure(device, config);
-                        None
-                    }
-                    other => {
-                        debug!("Overlay frame skipped: {other:?}");
-                        None
-                    }
-                })
-        {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("wfinfo overlay"),
-            });
-            let user_buffers =
-                renderer.update_buffers(device, queue, &mut encoder, primitives, screen);
-            let view = frame
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            {
-                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let outcome = match target.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("wfinfo overlay"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
                 });
-                renderer.render(&mut pass.forget_lifetime(), primitives, screen);
+                let user_buffers =
+                    renderer.update_buffers(device, queue, &mut encoder, primitives, screen);
+                let view = frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                {
+                    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("wfinfo overlay"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    renderer.render(&mut pass.forget_lifetime(), primitives, screen);
+                }
+                queue.submit(user_buffers.into_iter().chain([encoder.finish()]));
+                queue.present(frame);
+                PaintOutcome::Presented
             }
-            queue.submit(user_buffers.into_iter().chain([encoder.finish()]));
-            queue.present(frame);
-        }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                target.configure(device, config);
+                PaintOutcome::Skipped
+            }
+            wgpu::CurrentSurfaceTexture::Lost => PaintOutcome::Lost,
+            other => {
+                debug!("Overlay frame skipped: {other:?}");
+                PaintOutcome::Skipped
+            }
+        };
 
         // Freed only after the submit, which may still use them.
         for id in &textures.free {
             renderer.free_texture(id);
         }
         textures.clear();
+        outcome
     }
 }
 
@@ -446,9 +611,10 @@ fn create_wayland_surface(
         ))),
         raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(window)),
     };
-    // SAFETY: the display and the surface are live Wayland objects. `OverlayState` keeps the
-    // connection and the surface in fields declared after `gpu`, which owns the returned
-    // surface, so both outlive it.
+    // SAFETY: the display and the surface are live Wayland objects, and every caller drops the
+    // returned surface before both: `OverlaySurface` declares it before its layer surface, and
+    // `OverlayState` declares `surface` before `connection`. During setup the probe surface and
+    // the connection are locals declared before the wgpu surface, so they are dropped after it.
     unsafe { instance.create_surface_unsafe(target) }.context("cannot create a wgpu surface")
 }
 
@@ -457,11 +623,20 @@ impl CompositorHandler for OverlayState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
-        if new_factor != self.scale && new_factor > 0 {
-            self.scale = new_factor;
+        let Some(current) = &mut self.surface else {
+            return;
+        };
+        let Ok(new_factor) = u32::try_from(new_factor) else {
+            return;
+        };
+        if current.layer.wl_surface() == surface
+            && new_factor > 0
+            && new_factor != current.output_scale
+        {
+            current.output_scale = new_factor;
             self.reconfigure();
         }
     }
@@ -534,26 +709,36 @@ impl OutputHandler for OverlayState {
 }
 
 impl LayerShellHandler for OverlayState {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
-        warn!("The compositor closed the overlay surface");
-        self.signal.stop();
+    /// The output went away, for example. A new surface is opened on another output.
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if !self.is_current(layer) {
+            return;
+        }
+        warn!("The compositor closed the overlay surface; opening a new one");
+        self.surface = None;
+        self.schedule_draw(REOPEN_DELAY);
     }
 
     fn configure(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if !self.is_current(layer) {
+            return;
+        }
         let (width, height) = configure.new_size;
         if width == 0 || height == 0 {
             warn!("The compositor gave the overlay surface no size");
             return;
         }
         debug!("Overlay surface configured: {width}x{height} points");
-        self.size = Some((width, height));
+        if let Some(surface) = &mut self.surface {
+            surface.size = Some((width, height));
+        }
         self.reconfigure();
     }
 }
@@ -569,3 +754,23 @@ delegate_compositor!(OverlayState);
 delegate_output!(OverlayState);
 delegate_layer!(OverlayState);
 delegate_registry!(OverlayState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_scale_keeps_the_swapchain_within_texture_limits() {
+        assert_eq!(buffer_scale(1920, 1080, 2, 8192), 2);
+        assert_eq!(buffer_scale(1920, 1080, 1, 8192), 1);
+        // 6144 points wide at scale 2 would be 12288 pixels.
+        assert_eq!(buffer_scale(6144, 1728, 2, 8192), 1);
+        assert_eq!(buffer_scale(10000, 1000, 2, 8192), 1);
+    }
+
+    #[test]
+    fn physical_size_is_cut_to_the_texture_limit() {
+        assert_eq!(physical_size(1920, 1080, 2, 8192), (3840, 2160));
+        assert_eq!(physical_size(10000, 1000, 1, 8192), (8192, 1000));
+    }
+}
