@@ -13,7 +13,7 @@ use log::debug;
 
 use crate::{
     capture::{
-        monitors::{XMonitor, image_to_screen, monitor_of_rect, x_monitors},
+        monitors::{XMonitor, first_monitor, image_to_screen, list_monitors, monitor_of_rect},
         source::find_window_by_title,
     },
     config::{CaptureMode, Config},
@@ -102,14 +102,6 @@ fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The monitors of the X server, or none if they cannot be listed.
-fn list_monitors() -> Vec<XMonitor> {
-    x_monitors().unwrap_or_else(|error| {
-        debug!("Cannot list the monitors: {error:#}");
-        Vec::new()
-    })
-}
-
 /// The monitor with most of the game `window`, in window capture mode.
 fn monitor_of_window(window: &xcap::Window) -> Option<XMonitor> {
     let rect = (
@@ -119,11 +111,6 @@ fn monitor_of_window(window: &xcap::Window) -> Option<XMonitor> {
         window.height().ok()?,
     );
     monitor_of_rect(&list_monitors(), rect).cloned()
-}
-
-/// The first monitor, which monitor capture mode captures.
-fn first_monitor() -> Option<XMonitor> {
-    list_monitors().into_iter().next()
 }
 
 /// Places the Snap-it `labels` of `capture` on the screen, in X pixels. `monitor` is the

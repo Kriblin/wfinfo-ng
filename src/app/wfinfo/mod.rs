@@ -34,7 +34,7 @@ fn should_retry(
 use crate::{
     capture::{
         labels::{save_screenshot_and_label, save_snapit_screenshot},
-        monitors::{XMonitor, image_to_screen, x_monitors},
+        monitors::{XMonitor, first_monitor, image_to_screen},
         source::{capture_image_with_origin, find_window_by_title},
     },
     config::{Args, CaptureMode, Config},
@@ -483,14 +483,13 @@ impl ScanWorker {
                         height: image.height(),
                         // One OCR text per card, recognised or not.
                         slot_count: raw_text.len(),
+                        ui_scaling,
                     };
                     let at = Instant::now();
-                    let placement = reward_placement(
-                        &rewards,
-                        &screen,
-                        ui_scaling,
-                        captured_monitor(&config.capture_mode).as_ref(),
-                    );
+                    let captured_monitor =
+                        (config.capture_mode == CaptureMode::Monitor).then(first_monitor);
+                    let placement =
+                        reward_placement(&rewards, &screen, captured_monitor.flatten().as_ref());
                     auto_add.record(rewards.clone(), screen, at);
                     if let Some(sink) = overlay_sink {
                         let mut shown = rewards.clone();
@@ -522,28 +521,19 @@ impl ScanWorker {
     }
 }
 
-/// The monitor a capture in `mode` shows, when it is one: monitor capture takes the first.
-fn captured_monitor(mode: &CaptureMode) -> Option<XMonitor> {
-    if *mode != CaptureMode::Monitor {
-        return None;
-    }
-    x_monitors()
-        .inspect_err(|error| debug!("Cannot list the monitors: {error:#}"))
-        .ok()?
-        .into_iter()
-        .next()
-}
-
-/// Where the cards of `rewards` go on the screen: below their names on the captured `screen`,
-/// drawn at in-game UI scale `ui_scaling`. `monitor` is the captured monitor in monitor capture
-/// mode (see [`image_to_screen`]).
+/// Where the cards of `rewards` go on the screen: below their names on the captured `screen`.
+/// `monitor` is the captured monitor in monitor capture mode (see [`image_to_screen`]).
 fn reward_placement(
     rewards: &[Reward],
     screen: &RewardScreen,
-    ui_scaling: f32,
     monitor: Option<&XMonitor>,
 ) -> RewardPlacement {
-    let anchors = reward_card_anchors(screen.width, screen.height, screen.slot_count, ui_scaling);
+    let anchors = reward_card_anchors(
+        screen.width,
+        screen.height,
+        screen.slot_count,
+        screen.ui_scaling,
+    );
     let to_screen = image_to_screen(screen.origin, (screen.width, screen.height), monitor);
     RewardPlacement {
         anchors: rewards

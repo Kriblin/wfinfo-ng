@@ -60,8 +60,7 @@ const PIXEL_OVERLAY_GAP: f32 = 170.0;
 /// capture of `width` by `height` pixels, at in-game UI scale `ui_scaling`: the top centre just
 /// below the card's name, in the capture's pixels, from the left.
 ///
-/// The cards fill a band of [`PIXEL_REWARD_WIDTH`] centred horizontally, each a quarter of it;
-/// three cards are centred, half a card in, as [`extract_parts`] cuts them. The names end
+/// The cards are laid out as [`CardColumns`] says. The names end
 /// `PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT` above the middle of the screen.
 pub fn reward_card_anchors(
     width: u32,
@@ -69,16 +68,39 @@ pub fn reward_card_anchors(
     slot_count: usize,
     ui_scaling: f32,
 ) -> Vec<(f32, f32)> {
-    let scaling = get_screen_scaling(width, height) * ui_scaling;
-    let band_width = PIXEL_REWARD_WIDTH * scaling;
-    let card_width = band_width / 4.0;
-    let left = width as f32 / 2.0 - band_width / 2.0;
-    let offset = if slot_count == 3 { 0.5 } else { 0.0 };
-    let top = height as f32 / 2.0 - (PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT) * scaling
-        + PIXEL_OVERLAY_GAP * scaling;
+    let columns = CardColumns::new(width, height, slot_count, ui_scaling);
+    let top = height as f32 / 2.0
+        - (PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT - PIXEL_OVERLAY_GAP) * columns.scaling;
     (0..slot_count)
-        .map(|slot| (left + (offset + slot as f32 + 0.5) * card_width, top))
+        .map(|slot| (columns.left + (slot as f32 + 0.5) * columns.card_width, top))
         .collect()
+}
+
+/// Where the cards of a reward screen are across it, in the pixels of the capture.
+///
+/// Like WFinfo: the cards fill a band of [`PIXEL_REWARD_WIDTH`] centred horizontally, each a
+/// quarter of it; fewer than four cards are centred (three start half a card in), as
+/// [`extract_parts`] cuts them.
+struct CardColumns {
+    /// The capture's size relative to 1920x1080 times the in-game UI scale.
+    scaling: f32,
+    /// The left edge of the first card.
+    left: f32,
+    card_width: f32,
+}
+
+impl CardColumns {
+    /// The columns of `slot_count` cards on a capture of `width` by `height` pixels, at in-game
+    /// UI scale `ui_scaling`.
+    fn new(width: u32, height: u32, slot_count: usize, ui_scaling: f32) -> Self {
+        let scaling = get_screen_scaling(width, height) * ui_scaling;
+        let card_width = PIXEL_REWARD_WIDTH * scaling / 4.0;
+        Self {
+            scaling,
+            left: width as f32 / 2.0 - card_width * slot_count as f32 / 2.0,
+            card_width,
+        }
+    }
 }
 
 /// Extracts reward box images from the screenshot.
@@ -179,16 +201,26 @@ pub fn filter_and_separate_parts_from_part_box(
 }
 
 /// The reward card at `(x, y)` of a reward screen capture of `width` by `height` pixels, as an
-/// index from the left, when the screen shows `slot_count` cards (3 or 4).
+/// index from the left, when the screen shows `slot_count` cards (3 or 4) at in-game UI scale
+/// `ui_scaling`.
 ///
-/// Like WFinfo's `GetSelectedReward`: the cards fill a band of [`PIXEL_REWARD_WIDTH`] centred
-/// horizontally, from [`PIXEL_REWARD_YDISPLAY`] above the middle of the screen down to the reward
-/// names. Each card is a quarter of the band; three cards are centred, half a card in.
-pub fn reward_slot_at(width: u32, height: u32, slot_count: usize, x: f32, y: f32) -> Option<usize> {
+/// Like WFinfo's `GetSelectedReward`: the cards are laid out as [`CardColumns`] says, from
+/// [`PIXEL_REWARD_YDISPLAY`] above the middle of the screen down to the reward names.
+pub fn reward_slot_at(
+    width: u32,
+    height: u32,
+    slot_count: usize,
+    ui_scaling: f32,
+    (x, y): (f32, f32),
+) -> Option<usize> {
     if !(1..=4).contains(&slot_count) {
         return None;
     }
-    let scaling = get_screen_scaling(width, height);
+    let CardColumns {
+        scaling,
+        left,
+        card_width,
+    } = CardColumns::new(width, height, slot_count, ui_scaling);
     let middle = height as f32 / 2.0;
     let top = middle - PIXEL_REWARD_YDISPLAY * scaling;
     let bottom = middle - (PIXEL_REWARD_YDISPLAY - PIXEL_REWARD_HEIGHT) * scaling * 0.5;
@@ -196,9 +228,6 @@ pub fn reward_slot_at(width: u32, height: u32, slot_count: usize, x: f32, y: f32
         return None;
     }
 
-    let band_width = PIXEL_REWARD_WIDTH * scaling;
-    let card_width = band_width / 4.0;
-    let left = width as f32 / 2.0 - card_width * slot_count as f32 / 2.0;
     let offset = x - left;
     if offset < 0.0 {
         return None;
@@ -315,7 +344,7 @@ mod tests {
     #[test]
     fn four_cards_at_1080p() {
         // Cards are 242 px wide from x = 476; the band spans y = 224..=499.5.
-        let slot = |x, y| reward_slot_at(1920, 1080, 4, x, y);
+        let slot = |x, y| reward_slot_at(1920, 1080, 4, 1.0, (x, y));
         assert_eq!(slot(480.0, 300.0), Some(0));
         assert_eq!(slot(710.0, 300.0), Some(0));
         assert_eq!(slot(720.0, 480.0), Some(1));
@@ -331,7 +360,7 @@ mod tests {
     #[test]
     fn three_cards_are_centred() {
         // Three cards of 242 px start at x = 597.
-        let slot = |x| reward_slot_at(1920, 1080, 3, x, 300.0);
+        let slot = |x| reward_slot_at(1920, 1080, 3, 1.0, (x, 300.0));
         assert_eq!(slot(590.0), None);
         assert_eq!(slot(600.0), Some(0));
         assert_eq!(slot(960.0), Some(1));
@@ -342,12 +371,18 @@ mod tests {
     #[test]
     fn scales_with_the_resolution() {
         // 2560x1440 is 1080p scaled by 4/3.
-        assert_eq!(reward_slot_at(2560, 1440, 4, 640.0, 400.0), Some(0));
-        assert_eq!(reward_slot_at(2560, 1440, 4, 1300.0, 400.0), Some(2));
-        assert_eq!(reward_slot_at(2560, 1440, 4, 620.0, 400.0), None);
+        assert_eq!(reward_slot_at(2560, 1440, 4, 1.0, (640.0, 400.0)), Some(0));
+        assert_eq!(reward_slot_at(2560, 1440, 4, 1.0, (1300.0, 400.0)), Some(2));
+        assert_eq!(reward_slot_at(2560, 1440, 4, 1.0, (620.0, 400.0)), None);
         // Ultrawide: scaled by the height, centred.
-        assert_eq!(reward_slot_at(3440, 1440, 4, 1720.0 - 10.0, 400.0), Some(1));
-        assert_eq!(reward_slot_at(3440, 1440, 4, 1720.0 + 10.0, 400.0), Some(2));
+        assert_eq!(
+            reward_slot_at(3440, 1440, 4, 1.0, (1720.0 - 10.0, 400.0)),
+            Some(1)
+        );
+        assert_eq!(
+            reward_slot_at(3440, 1440, 4, 1.0, (1720.0 + 10.0, 400.0)),
+            Some(2)
+        );
     }
 
     #[test]
@@ -368,7 +403,7 @@ mod tests {
         assert_eq!(three, vec![(718.0, 629.0), (960.0, 629.0), (1202.0, 629.0)]);
         // Each anchor is inside the card `reward_slot_at` finds there.
         for (slot, (x, _)) in four.iter().enumerate() {
-            assert_eq!(reward_slot_at(1920, 1080, 4, *x, 300.0), Some(slot));
+            assert_eq!(reward_slot_at(1920, 1080, 4, 1.0, (*x, 300.0)), Some(slot));
         }
     }
 
@@ -384,8 +419,22 @@ mod tests {
     }
 
     #[test]
+    fn slots_follow_the_ui_scale() {
+        // At half UI scale four cards of 121 px start at x = 718 and the band spans
+        // y = 382..=519.75.
+        let slot = |x, y| reward_slot_at(1920, 1080, 4, 0.5, (x, y));
+        assert_eq!(slot(720.0, 400.0), Some(0));
+        assert_eq!(slot(845.0, 400.0), Some(1));
+        assert_eq!(slot(1195.0, 400.0), Some(3));
+        // Left of the first card, right of the last, and above the cards; all on cards at full scale.
+        assert_eq!(slot(710.0, 400.0), None);
+        assert_eq!(slot(1205.0, 400.0), None);
+        assert_eq!(slot(960.0, 300.0), None);
+    }
+
+    #[test]
     fn no_slot_without_cards() {
-        assert_eq!(reward_slot_at(1920, 1080, 0, 960.0, 300.0), None);
-        assert_eq!(reward_slot_at(1920, 1080, 5, 960.0, 300.0), None);
+        assert_eq!(reward_slot_at(1920, 1080, 0, 1.0, (960.0, 300.0)), None);
+        assert_eq!(reward_slot_at(1920, 1080, 5, 1.0, (960.0, 300.0)), None);
     }
 }

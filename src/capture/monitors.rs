@@ -52,6 +52,19 @@ pub fn image_to_screen(
     move |(x, y)| (offset_x + x * scale_x, offset_y + y * scale_y)
 }
 
+/// The monitors of the X server, or none if they cannot be listed.
+pub fn list_monitors() -> Vec<XMonitor> {
+    x_monitors().unwrap_or_else(|error| {
+        log::debug!("Cannot list the monitors: {error:#}");
+        Vec::new()
+    })
+}
+
+/// The first monitor, which monitor capture mode captures.
+pub fn first_monitor() -> Option<XMonitor> {
+    list_monitors().into_iter().next()
+}
+
 /// The monitor that shows the most of the rectangle at `(x, y)` of size `width` × `height`.
 /// `None` if no monitor shows any of it.
 pub fn monitor_of_rect(

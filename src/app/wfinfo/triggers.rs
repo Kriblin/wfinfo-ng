@@ -423,6 +423,7 @@ mod tests {
             width: 1920,
             height: 1080,
             slot_count: 4,
+            ui_scaling: 1.0,
         };
 
         tracker.on_line(CREATED, now);
