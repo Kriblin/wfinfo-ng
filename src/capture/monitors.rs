@@ -4,6 +4,8 @@
 //! coordinates. Warframe is an X window, so its position is known in X pixels only. XWayland
 //! names each RandR monitor after its Wayland output (such as `DP-1`), which links the two.
 
+use super::source::CaptureOrigin;
+
 /// A monitor in the coordinates of the X server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XMonitor {
@@ -25,6 +27,42 @@ impl XMonitor {
         };
         span(self.x, self.width, x, width) * span(self.y, self.height, y, height)
     }
+}
+
+/// Maps pixels of a capture of `image_width` × `image_height` taken at `origin` to X pixels on
+/// the screen, the coordinates of [`XMonitor`].
+///
+/// A window capture is in X pixels from the window's position. A monitor capture is not: xcap
+/// reports the monitor's position divided by a scale and may take the image through Wayland, so
+/// with the captured `monitor` known the image is stretched over its X area.
+pub fn image_to_screen(
+    origin: CaptureOrigin,
+    (image_width, image_height): (u32, u32),
+    monitor: Option<&XMonitor>,
+) -> impl Fn((f32, f32)) -> (f32, f32) + use<> {
+    let (offset_x, offset_y, scale_x, scale_y) = match monitor {
+        Some(monitor) if image_width > 0 && image_height > 0 => (
+            monitor.x as f32,
+            monitor.y as f32,
+            monitor.width as f32 / image_width as f32,
+            monitor.height as f32 / image_height as f32,
+        ),
+        _ => (origin.x as f32, origin.y as f32, 1.0, 1.0),
+    };
+    move |(x, y)| (offset_x + x * scale_x, offset_y + y * scale_y)
+}
+
+/// The monitors of the X server, or none if they cannot be listed.
+pub fn list_monitors() -> Vec<XMonitor> {
+    x_monitors().unwrap_or_else(|error| {
+        log::debug!("Cannot list the monitors: {error:#}");
+        Vec::new()
+    })
+}
+
+/// The first monitor, which monitor capture mode captures.
+pub fn first_monitor() -> Option<XMonitor> {
+    list_monitors().into_iter().next()
 }
 
 /// The monitor that shows the most of the rectangle at `(x, y)` of size `width` × `height`.
@@ -106,6 +144,24 @@ mod tests {
             width: 1920,
             height: 1080,
         }
+    }
+
+    #[test]
+    fn window_captures_start_at_the_window_and_monitor_captures_fill_the_monitor() {
+        let origin = CaptureOrigin {
+            x: 1920,
+            y: 0,
+            scale: 2.0,
+        };
+        let window = image_to_screen(origin, (1920, 1080), None);
+        assert_eq!(window((100.0, 50.0)), (2020.0, 50.0));
+        // xcap reports a 2x monitor at x=3840 as x=1920 and captures it at 3840x2160.
+        let monitor = XMonitor {
+            x: 3840,
+            ..monitor("DP-2", 0)
+        };
+        let screen = image_to_screen(origin, (3840, 2160), Some(&monitor));
+        assert_eq!(screen((3000.0, 1000.0)), (3840.0 + 1500.0, 500.0));
     }
 
     #[test]

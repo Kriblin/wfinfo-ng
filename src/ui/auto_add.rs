@@ -39,6 +39,8 @@ pub struct RewardScreen {
     pub height: u32,
     /// Number of cards on the screen (3 or 4), recognised or not.
     pub slot_count: usize,
+    /// The in-game UI scale the cards are drawn at.
+    pub ui_scaling: f32,
 }
 
 impl RewardScreen {
@@ -48,8 +50,11 @@ impl RewardScreen {
             self.width,
             self.height,
             self.slot_count,
-            (x - f64::from(self.origin.x)) as f32,
-            (y - f64::from(self.origin.y)) as f32,
+            self.ui_scaling,
+            (
+                (x - f64::from(self.origin.x)) as f32,
+                (y - f64::from(self.origin.y)) as f32,
+            ),
         )
     }
 }
@@ -574,6 +579,7 @@ mod tests {
             width: 1920,
             height: 1080,
             slot_count: 4,
+            ui_scaling: 1.0,
         }
     }
 

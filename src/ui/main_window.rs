@@ -13,7 +13,7 @@ use log::debug;
 
 use crate::{
     capture::{
-        monitors::{XMonitor, monitor_of_rect, x_monitors},
+        monitors::{XMonitor, first_monitor, image_to_screen, list_monitors, monitor_of_rect},
         source::find_window_by_title,
     },
     config::{CaptureMode, Config},
@@ -24,9 +24,10 @@ use crate::{
         inventory::InventoryApp,
         market::MarketApp,
         overlay::{
-            OverlaySink, OverlayState, OverlayUi, REWARD_OVERLAY_POSITION, REWARD_OVERLAY_TIMEOUT,
-            RewardScan, STATUS_PILL_SIZE, ShownRewards, SnapLabels, draw_reward_list,
-            draw_reward_overlay, overlay_size, refresh_ownership, status_pill_position,
+            OverlaySink, OverlayState, OverlayUi, REWARD_CARD_HEIGHT, REWARD_CARD_WIDTH,
+            REWARD_OVERLAY_TIMEOUT, RewardPlacement, RewardScan, STATUS_PILL_SIZE, ShownRewards,
+            SnapLabels, card_positions, draw_placed_rewards, draw_reward_list, refresh_ownership,
+            status_pill_position,
         },
         settings::SettingsApp,
         snapit::{
@@ -101,14 +102,6 @@ fn overlay_viewport(title: &str) -> egui::ViewportBuilder {
 /// How long the Snap-it labels stay over the inventory tiles.
 const SNAPIT_OVERLAY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The monitors of the X server, or none if they cannot be listed.
-fn list_monitors() -> Vec<XMonitor> {
-    x_monitors().unwrap_or_else(|error| {
-        debug!("Cannot list the monitors: {error:#}");
-        Vec::new()
-    })
-}
-
 /// The monitor with most of the game `window`, in window capture mode.
 fn monitor_of_window(window: &xcap::Window) -> Option<XMonitor> {
     let rect = (
@@ -120,48 +113,52 @@ fn monitor_of_window(window: &xcap::Window) -> Option<XMonitor> {
     monitor_of_rect(&list_monitors(), rect).cloned()
 }
 
-/// The first monitor, which monitor capture mode captures.
-fn first_monitor() -> Option<XMonitor> {
-    list_monitors().into_iter().next()
-}
-
-/// Places the Snap-it `labels` of `capture` on the screen, in X pixels.
-///
-/// A window capture is in X pixels from the window's position. A monitor capture is not: xcap
-/// reports the monitor's position divided by a scale and may take the image through Wayland, so
-/// with the captured `monitor` known the image is stretched over its X area.
+/// Places the Snap-it `labels` of `capture` on the screen, in X pixels. `monitor` is the
+/// captured monitor in monitor capture mode (see [`image_to_screen`]).
 fn snap_labels_on_screen(
     capture: &SnapCapture,
     labels: Vec<TileLabel>,
     monitor: Option<&XMonitor>,
 ) -> SnapLabels {
-    let origin = &capture.origin;
-    let scale = origin.scale.max(0.1);
-    let image = egui::vec2(
-        capture.result.image_width as f32,
-        capture.result.image_height as f32,
-    );
-    let place = |point: egui::Pos2| -> egui::Pos2 {
-        // The label's position in image pixels.
-        let pixels = point.to_vec2() * scale;
-        match monitor.filter(|_| image.x > 0.0 && image.y > 0.0) {
-            Some(monitor) => egui::pos2(
-                monitor.x as f32 + pixels.x * monitor.width as f32 / image.x,
-                monitor.y as f32 + pixels.y * monitor.height as f32 / image.y,
-            ),
-            None => (pixels + egui::vec2(origin.x as f32, origin.y as f32)).to_pos2(),
-        }
-    };
+    let scale = capture.origin.scale.max(0.1);
+    let image = (capture.result.image_width, capture.result.image_height);
+    let to_screen = image_to_screen(capture.origin, image, monitor);
     SnapLabels {
         labels: labels
             .into_iter()
-            .map(|label| TileLabel {
-                position: place(label.position),
-                ..label
+            .map(|label| {
+                // `tile_labels` gives positions in points; the image is in pixels.
+                let (x, y) = to_screen((label.position.x * scale, label.position.y * scale));
+                TileLabel {
+                    position: egui::pos2(x, y),
+                    ..label
+                }
             })
             .collect(),
         scale,
     }
+}
+
+/// Where the reward overlay window goes and how big it is, in global points, and where each card
+/// is inside it: one window from the first card to the last.
+fn reward_window_layout(placement: &RewardPlacement) -> (egui::Pos2, egui::Vec2, Vec<egui::Pos2>) {
+    let scale = placement.scale.max(0.1);
+    let anchors: Vec<egui::Pos2> = placement
+        .anchors
+        .iter()
+        .map(|anchor| (anchor.to_vec2() / scale).to_pos2())
+        .collect();
+    let positions = card_positions(&anchors, egui::Rect::EVERYTHING);
+    let Some(origin) = positions.iter().copied().reduce(egui::Pos2::min) else {
+        return (egui::Pos2::ZERO, egui::Vec2::ZERO, Vec::new());
+    };
+    let far = positions.iter().copied().fold(origin, egui::Pos2::max);
+    let size = far - origin + egui::vec2(REWARD_CARD_WIDTH, REWARD_CARD_HEIGHT);
+    let cards = positions
+        .iter()
+        .map(|position| (*position - origin).to_pos2())
+        .collect();
+    (origin, size, cards)
 }
 
 /// A secondary window of the app, such as the inventory.
@@ -629,6 +626,7 @@ impl MainApp {
             // The ownership may have changed in the inventory since the scan.
             sink.show_rewards(ShownRewards {
                 rewards: self.overlay_state.rewards.clone(),
+                placement: self.overlay_state.placement.clone(),
                 at,
             });
         }
@@ -734,18 +732,19 @@ impl MainApp {
             );
         }
 
-        if self.overlay_active {
-            let overlay_snapshot = self.overlay_state.clone();
+        if self.overlay_active && !self.overlay_state.rewards.is_empty() {
+            let rewards = self.overlay_state.rewards.clone();
+            let (position, size, cards) = reward_window_layout(&self.overlay_state.placement);
             let overlay_builder = overlay_viewport("WFinfo-rs Overlay")
-                .with_position(REWARD_OVERLAY_POSITION)
-                .with_inner_size(overlay_size(overlay_snapshot.rewards.len()));
+                .with_position(position)
+                .with_inner_size(size);
 
             ctx.show_viewport_deferred(
                 egui::ViewportId::from_hash_of("wfinfo-overlay"),
                 overlay_builder,
                 move |viewport_ui, _class| {
                     egui::CentralPanel::no_frame().show(viewport_ui, |ui| {
-                        draw_reward_overlay(ui, &overlay_snapshot.rewards);
+                        draw_placed_rewards(ui, &rewards, &cards);
                     });
                 },
             );
@@ -799,11 +798,15 @@ impl eframe::App for MainApp {
             }
         }
 
-        let did_update = if let Ok(RewardScan { mut rewards, at }) = self.reward_receiver.try_recv()
+        let did_update = if let Ok(RewardScan {
+            mut rewards,
+            at,
+            placement,
+        }) = self.reward_receiver.try_recv()
         {
             refresh_ownership(&mut rewards, &self.database, &self.inventory);
             self.last_capture_state.update(rewards.clone());
-            self.overlay_state.set_rewards(rewards, at);
+            self.overlay_state.set_rewards(rewards, placement, at);
             true
         } else {
             false
@@ -906,6 +909,26 @@ mod tests {
             text: String::new(),
             needed: false,
         }
+    }
+
+    #[test]
+    fn reward_window_spans_the_cards_in_points() {
+        // Two names 484 X pixels apart on a 2x monitor: 242 points apart in the window.
+        let placement = RewardPlacement {
+            anchors: vec![egui::pos2(1194.0, 982.0), egui::pos2(1678.0, 982.0)],
+            scale: 2.0,
+        };
+        let (position, size, cards) = reward_window_layout(&placement);
+        assert_eq!(position, egui::pos2(597.0 - REWARD_CARD_WIDTH / 2.0, 491.0));
+        assert_eq!(
+            size,
+            egui::vec2(242.0 + REWARD_CARD_WIDTH, REWARD_CARD_HEIGHT)
+        );
+        assert_eq!(cards, vec![egui::pos2(0.0, 0.0), egui::pos2(242.0, 0.0)]);
+
+        let (_, size, cards) = reward_window_layout(&RewardPlacement::default());
+        assert_eq!(size, egui::Vec2::ZERO);
+        assert!(cards.is_empty());
     }
 
     #[test]

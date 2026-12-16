@@ -8,7 +8,7 @@ use std::{
 mod detection;
 mod triggers;
 
-use detection::run_detection;
+use detection::{Detection, run_detection};
 use triggers::{CaptureTrigger, RewardScreenState, click_watcher, hotkey_watcher, log_watcher};
 
 /// Extra captures when an automatic capture finds no rewards while the screen is still open.
@@ -34,17 +34,18 @@ fn should_retry(
 use crate::{
     capture::{
         labels::{save_screenshot_and_label, save_snapit_screenshot},
+        monitors::{XMonitor, first_monitor, image_to_screen},
         source::{capture_image_with_origin, find_window_by_title},
     },
     config::{Args, CaptureMode, Config},
     database::{Database, cache::ensure_database_files},
     inventory::{Inventory, inventory_path},
-    ocr::{init_ocr, shutdown_ocr},
+    ocr::{init_ocr, reward_card_anchors, shutdown_ocr},
     snapit::snap,
     ui::{
         auto_add::{AutoAddState, RewardScreen},
         main_window::MainApp,
-        overlay::{RewardScan, ShownRewards, refresh_ownership},
+        overlay::{Reward, RewardPlacement, RewardScan, ShownRewards, refresh_ownership},
         snapit::SnapCapture,
         state::{
             InventoryState, ScanKind, ScanOutcome, ScanStatus, WindowCaptureState, WindowTitleState,
@@ -448,7 +449,7 @@ impl ScanWorker {
             };
 
             let result = run_detection(&image, database);
-            let rewards_found = matches!(&result, Ok((rewards, _, _)) if !rewards.is_empty());
+            let rewards_found = matches!(&result, Ok(detection) if !detection.rewards.is_empty());
             if should_retry(trigger, rewards_found, screen_state.is_open(), retries_done) {
                 retries_done += 1;
                 info!(
@@ -460,7 +461,12 @@ impl ScanWorker {
             }
 
             match result {
-                Ok((rewards, theme, raw_text)) => {
+                Ok(Detection {
+                    rewards,
+                    theme,
+                    raw_text,
+                    ui_scaling,
+                }) => {
                     outcome = if rewards.is_empty() {
                         ScanOutcome::Empty
                     } else {
@@ -477,15 +483,29 @@ impl ScanWorker {
                         height: image.height(),
                         // One OCR text per card, recognised or not.
                         slot_count: raw_text.len(),
+                        ui_scaling,
                     };
                     let at = Instant::now();
+                    let captured_monitor =
+                        (config.capture_mode == CaptureMode::Monitor).then(first_monitor);
+                    let placement =
+                        reward_placement(&rewards, &screen, captured_monitor.flatten().as_ref());
                     auto_add.record(rewards.clone(), screen, at);
                     if let Some(sink) = overlay_sink {
                         let mut shown = rewards.clone();
                         refresh_ownership(&mut shown, database, inventory);
-                        sink.show_rewards(ShownRewards { rewards: shown, at });
+                        sink.show_rewards(ShownRewards {
+                            rewards: shown,
+                            placement: placement.clone(),
+                            at,
+                        });
                     }
-                    if let Err(e) = reward_sender.send(RewardScan { rewards, at }) {
+                    let scan = RewardScan {
+                        rewards,
+                        at,
+                        placement,
+                    };
+                    if let Err(e) = reward_sender.send(scan) {
                         error!("Failed to send rewards to UI: {e}");
                     }
                 }
@@ -498,6 +518,32 @@ impl ScanWorker {
         }
 
         outcome
+    }
+}
+
+/// Where the cards of `rewards` go on the screen: below their names on the captured `screen`.
+/// `monitor` is the captured monitor in monitor capture mode (see [`image_to_screen`]).
+fn reward_placement(
+    rewards: &[Reward],
+    screen: &RewardScreen,
+    monitor: Option<&XMonitor>,
+) -> RewardPlacement {
+    let anchors = reward_card_anchors(
+        screen.width,
+        screen.height,
+        screen.slot_count,
+        screen.ui_scaling,
+    );
+    let to_screen = image_to_screen(screen.origin, (screen.width, screen.height), monitor);
+    RewardPlacement {
+        anchors: rewards
+            .iter()
+            .map(|reward| {
+                let (x, y) = to_screen(anchors.get(reward.slot).copied().unwrap_or_default());
+                eframe::egui::pos2(x, y)
+            })
+            .collect(),
+        scale: screen.origin.scale.max(0.1),
     }
 }
 
@@ -671,6 +717,34 @@ mod test {
             .with_context(|| format!("Failed to open image {path}"))?
             .decode()
             .with_context(|| format!("Failed to decode image {path}"))
+    }
+
+    #[test]
+    fn reward_card_anchors_fit_the_screenshots() -> anyhow::Result<()> {
+        use crate::ocr::{detect_theme, extract_parts, reward_card_anchors, reward_ui_scaling};
+        for name in [
+            "FullScreenShot2026-02-25 22-36-26255760907.png",
+            "FullScreenShot2026-02-25 22-49-36599898510.png",
+        ] {
+            let image = open_test_image(&format!("test-images/{name}"))?;
+            let theme = detect_theme(&image)?;
+            let ui_scaling = reward_ui_scaling(&image, &theme);
+            let slots = extract_parts(&image, &theme).len();
+            let anchors = reward_card_anchors(image.width(), image.height(), slots, ui_scaling);
+            assert!(
+                (0.5..1.0).contains(&ui_scaling),
+                "{name}: UI scale {ui_scaling}"
+            );
+            assert_eq!(anchors.len(), slots);
+            // The screenshots are 4K at about 97 % UI scale: the anchors sit centred under the
+            // four cards (checked by eye), below the names at y ≈ 900 and the players who
+            // picked them, whose four rows would end at y ≈ 1225.
+            for ((x, y), expected_x) in anchors.iter().zip([1216.0, 1685.0, 2155.0, 2624.0]) {
+                assert!((x - expected_x).abs() < 20.0, "{name}: card at x {x}");
+                assert!((1230.0..1280.0).contains(y), "{name}: card at y {y}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

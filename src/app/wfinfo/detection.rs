@@ -4,16 +4,24 @@ use log::{debug, info, warn};
 use crate::{
     database::{Database, Item},
     error::Error,
-    ocr::{normalize_string, reward_image_to_reward_names},
+    ocr::{normalize_string, reward_image_to_reward_names, reward_ui_scaling},
     theme::Theme,
     ui::overlay::Reward,
 };
 
-pub(super) fn run_detection(
-    image: &DynamicImage,
-    database: &Database,
-) -> Result<(Vec<Reward>, Theme, Vec<String>), Error> {
+/// What a reward screen shows.
+pub(super) struct Detection {
+    pub rewards: Vec<Reward>,
+    pub theme: Theme,
+    /// The OCR text of each card, recognised or not.
+    pub raw_text: Vec<String>,
+    /// The in-game UI scale the cards are drawn at.
+    pub ui_scaling: f32,
+}
+
+pub(super) fn run_detection(image: &DynamicImage, database: &Database) -> Result<Detection, Error> {
     let (text, theme) = reward_image_to_reward_names(image, None)?;
+    let ui_scaling = reward_ui_scaling(image, &theme);
     let raw_text = text.clone();
     let text: Vec<String> = text.iter().map(|text| normalize_string(text)).collect();
     debug!("{text:#?}");
@@ -62,7 +70,12 @@ pub(super) fn run_detection(
         }
     }
 
-    Ok((rewards, theme, raw_text))
+    Ok(Detection {
+        rewards,
+        theme,
+        raw_text,
+        ui_scaling,
+    })
 }
 
 /// Describes the set an item belongs to, e.g. "Titania Prime Set · 80p".
