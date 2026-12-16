@@ -39,14 +39,17 @@ pub fn image_to_screen(
     origin: CaptureOrigin,
     (image_width, image_height): (u32, u32),
     monitor: Option<&XMonitor>,
-) -> impl Fn((f32, f32)) -> (f32, f32) + '_ {
-    move |(x, y)| match monitor.filter(|_| image_width > 0 && image_height > 0) {
-        Some(monitor) => (
-            monitor.x as f32 + x * monitor.width as f32 / image_width as f32,
-            monitor.y as f32 + y * monitor.height as f32 / image_height as f32,
+) -> impl Fn((f32, f32)) -> (f32, f32) + use<> {
+    let (offset_x, offset_y, scale_x, scale_y) = match monitor {
+        Some(monitor) if image_width > 0 && image_height > 0 => (
+            monitor.x as f32,
+            monitor.y as f32,
+            monitor.width as f32 / image_width as f32,
+            monitor.height as f32 / image_height as f32,
         ),
-        None => (origin.x as f32 + x, origin.y as f32 + y),
-    }
+        _ => (origin.x as f32, origin.y as f32, 1.0, 1.0),
+    };
+    move |(x, y)| (offset_x + x * scale_x, offset_y + y * scale_y)
 }
 
 /// The monitor that shows the most of the rectangle at `(x, y)` of size `width` × `height`.
